@@ -17,12 +17,20 @@ var _home_buttons: Array[Button] = []
 var _btn_ai_vs_ai: Button = null
 var _btn_diff: Button
 var _btn_gameplay_mode: Button
+var _btn_graphics: Button
 var _btn_period: Button
 var _btn_cam: Button
 var _btn_comm: Button
 var _btn_controls: Button
 var _btn_settings_back: Button
 var _controls_lbl: Label
+
+var _graphics_err_overlay: Control
+var _graphics_err_title: Label
+var _graphics_err_body: Label
+var _graphics_err_pick_btn: Button
+var _graphics_err_close_btn: Button
+var _graphics_dir_dialog: FileDialog
 
 var _team_title_lbl: Label
 var _p1_logo: TextureRect
@@ -53,7 +61,13 @@ func _ready() -> void:
 	_font_small = AssetLoader.load_font("small")
 	_ball_tex = AssetLoader.load_texture("ui/bollani2_alpha.png")
 	_build_ui()
-	_show_page(Page.HOME)
+	if GameState.reopen_settings_on_menu:
+		GameState.reopen_settings_on_menu = false
+		_show_page(Page.SETTINGS)
+		if _btn_graphics != null:
+			_btn_graphics.grab_focus()
+	else:
+		_show_page(Page.HOME)
 	_refresh_settings_labels()
 	_refresh_team_cards()
 	_refresh_controls_footer()
@@ -77,6 +91,12 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _graphics_err_overlay != null and _graphics_err_overlay.visible:
+		if event.is_action_pressed("ui_cancel") or event.is_action_pressed("pause_game"):
+			get_viewport().set_input_as_handled()
+			AudioManager.play_menu("no")
+			_hide_graphics_error()
+		return
 	if _page == Page.TEAM_SELECT:
 		var now: float = Time.get_ticks_msec() / 1000.0
 		var is_p2_pick: bool = (_pick_step == 1 and GameState.game_mode == GameState.GameMode.FRIENDLY_2P)
@@ -271,7 +291,7 @@ func _build_ui() -> void:
 	body.add_child(_settings_panel)
 
 	var svbox := VBoxContainer.new()
-	svbox.add_theme_constant_override("separation", 10)
+	svbox.add_theme_constant_override("separation", 8)
 	_settings_panel.add_child(svbox)
 
 	var stitle := _make_label("INSTÄLLNINGAR", true, 28, Color(1.0, 0.9, 0.25))
@@ -288,6 +308,7 @@ func _build_ui() -> void:
 		GameState.gameplay_mode = GameState.GameplayMode.CLASSIC if GameState.gameplay_mode == GameState.GameplayMode.ENHANCED else GameState.GameplayMode.ENHANCED
 		_refresh_settings_labels()
 	)
+	_btn_graphics = _make_menu_button("", _on_toggle_graphics_mode)
 	_btn_period = _make_menu_button("", func() -> void:
 		AudioManager.play_menu("sel2")
 		var opts: Array[int] = [60, 120, 180, 300]
@@ -313,8 +334,8 @@ func _build_ui() -> void:
 		AudioManager.play_menu("no")
 		_show_page(Page.HOME)
 	)
-	for b in [_btn_diff, _btn_gameplay_mode, _btn_period, _btn_cam, _btn_comm, _btn_controls, _btn_settings_back]:
-		b.custom_minimum_size = Vector2(460, 46)
+	for b in [_btn_diff, _btn_gameplay_mode, _btn_graphics, _btn_period, _btn_cam, _btn_comm, _btn_controls, _btn_settings_back]:
+		b.custom_minimum_size = Vector2(460, 42)
 		svbox.add_child(b)
 
 	# --- CONTROLS PAGE ---
@@ -420,6 +441,73 @@ func _build_ui() -> void:
 	_controls_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	footer.add_child(_controls_lbl)
 
+	_build_graphics_error_modal()
+
+
+func _build_graphics_error_modal() -> void:
+	_graphics_err_overlay = ColorRect.new()
+	_graphics_err_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_graphics_err_overlay.color = Color(0.01, 0.03, 0.08, 0.78)
+	_graphics_err_overlay.visible = false
+	add_child(_graphics_err_overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_graphics_err_overlay.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(700, 0)
+	var pst := StyleBoxFlat.new()
+	pst.bg_color = Color(0.06, 0.12, 0.25, 0.98)
+	pst.border_color = Color(0.95, 0.45, 0.25, 0.95)
+	pst.set_border_width_all(2)
+	pst.set_corner_radius_all(12)
+	pst.set_content_margin_all(24)
+	panel.add_theme_stylebox_override("panel", pst)
+	center.add_child(panel)
+
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 14)
+	panel.add_child(vb)
+
+	_graphics_err_title = _make_label("MER INNEBANDY - FILER SAKNAS", true, 24, Color(1.0, 0.82, 0.20))
+	_graphics_err_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(_graphics_err_title)
+
+	_graphics_err_body = _make_label("", false, 15, Color(0.92, 0.96, 1.0))
+	_graphics_err_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_graphics_err_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(_graphics_err_body)
+
+	var btns := HBoxContainer.new()
+	btns.alignment = BoxContainer.ALIGNMENT_CENTER
+	btns.add_theme_constant_override("separation", 16)
+	vb.add_child(btns)
+
+	_graphics_err_pick_btn = _make_menu_button("VÄLJ DATA-MAPP...", func() -> void:
+		AudioManager.play_menu("sel1")
+		_graphics_dir_dialog.popup_centered()
+	)
+	_graphics_err_pick_btn.custom_minimum_size = Vector2(260, 44)
+	_graphics_err_pick_btn.add_theme_font_size_override("font_size", 18)
+	btns.add_child(_graphics_err_pick_btn)
+
+	_graphics_err_close_btn = _make_menu_button("STÄNG", func() -> void:
+		AudioManager.play_menu("no")
+		_hide_graphics_error()
+	)
+	_graphics_err_close_btn.custom_minimum_size = Vector2(180, 44)
+	_graphics_err_close_btn.add_theme_font_size_override("font_size", 18)
+	btns.add_child(_graphics_err_close_btn)
+
+	_graphics_dir_dialog = FileDialog.new()
+	_graphics_dir_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	_graphics_dir_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_graphics_dir_dialog.title = "Välj mappen med originalets DATA-filer"
+	_graphics_dir_dialog.size = Vector2i(760, 520)
+	_graphics_dir_dialog.dir_selected.connect(_on_graphics_dir_picked)
+	add_child(_graphics_dir_dialog)
+
 
 func _build_team_card(header_text: String) -> Dictionary:
 	var panel := PanelContainer.new()
@@ -518,6 +606,7 @@ func _refresh_settings_labels() -> void:
 		diff_txt = "ELITSERIEN (SVÅR)"
 	_btn_diff.text = "NIVÅ: " + diff_txt
 	_btn_gameplay_mode.text = "SPELKÄNSLA: " + ("CLASSIC (ORIGINAL 1997)" if GameState.is_classic_mode() else "ENHANCED (FÖRBÄTTRAD)")
+	_btn_graphics.text = "GRAFIK: " + ("MER INNEBANDY (ORIGINAL)" if GameState.is_mer_graphics() else "MEST INNEBANDY")
 
 	_btn_period.text = "MATCHTID: 3 X %d MIN" % (GameState.period_seconds / 60)
 	_btn_cam.text = "KAMERA: " + ("SIDOVY (TV)" if GameState.camera_view == GameState.CameraView.WIDTH else "LÄNGDVY")
@@ -637,3 +726,92 @@ func _populate_card(idx: int, logo: TextureRect, nm: Label, rat: Label, kit_lbl:
 		var role: String = "MV" if str(pd.get("role", "")) == "GK" else "UT"
 		lines.append("#%2d  (%s)  %s" % [int(pd.get("number", 0)), role, str(pd.get("name", ""))])
 	roster.text = "\n".join(lines)
+
+
+func _on_toggle_graphics_mode() -> void:
+	if GameState.is_mer_graphics():
+		AudioManager.play_menu("sel2")
+		_apply_graphics_and_reload(GameState.GraphicsMode.MEST_INNEBANDY)
+		return
+	_try_enable_mer_graphics(true)
+
+
+func _try_enable_mer_graphics(allow_auto_find: bool = true, allow_refresh: bool = true) -> void:
+	if allow_refresh:
+		AssetLoader.refresh_root()
+	if AssetLoader.is_ready():
+		AudioManager.play_menu("sel2")
+		_apply_graphics_and_reload(GameState.GraphicsMode.MER_INNEBANDY)
+		return
+	if allow_auto_find:
+		var found: String = AssetExtractor.find_data_dir()
+		if not found.is_empty():
+			var res: Dictionary = AssetLoader.run_extraction(found)
+			if bool(res.get("ok", false)):
+				AudioManager.play_menu("sel2")
+				_apply_graphics_and_reload(GameState.GraphicsMode.MER_INNEBANDY)
+				return
+			AudioManager.play_menu("no")
+			_show_graphics_error(
+				"MER INNEBANDY - IMPORT MISSLYCKADES",
+				"Kunde inte packa upp originalfilerna från:\n%s\n\nFel: %s" % [found, str(res.get("error", "okänt fel"))]
+			)
+			return
+	AudioManager.play_menu("no")
+	_show_graphics_error(
+		"MER INNEBANDY - FILER SAKNAS",
+		"Läget 'MER INNEBANDY' kräver att originalets filer från MER Innebandy (1997) är importerade och ligger rätt.\n\n"
+		+ "Klicka på 'VÄLJ DATA-MAPP...' och peka ut mappen som innehåller undermapparna:\n"
+		+ "- DATA (med IBKA.BIN och MENU1.COL)\n"
+		+ "- DATA_MER (med MODELLER/FIELD.L3D och SOUND/0_MENY)"
+	)
+
+
+func _apply_graphics_and_reload(mode: GameState.GraphicsMode) -> void:
+	if not GameState.set_graphics_mode(mode, true):
+		return
+	_refresh_settings_labels()
+	if get_tree() != null and get_tree().current_scene == self:
+		GameState.reopen_settings_on_menu = true
+		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+
+
+func _show_graphics_error(title_text: String, body_text: String) -> void:
+	_graphics_err_title.text = title_text
+	_graphics_err_body.text = body_text
+	_graphics_err_overlay.visible = true
+	if _graphics_err_pick_btn != null:
+		_graphics_err_pick_btn.grab_focus()
+
+
+func _hide_graphics_error() -> void:
+	if _graphics_err_overlay != null:
+		_graphics_err_overlay.visible = false
+	if _btn_graphics != null:
+		_btn_graphics.grab_focus()
+
+
+func _on_graphics_dir_picked(path: String) -> void:
+	var resolved: String = AssetExtractor.resolve_picked_data_dir(path)
+	if resolved.is_empty():
+		AudioManager.play_menu("no")
+		var missing: PackedStringArray = AssetExtractor.validate_data_dir_detailed(path)
+		var missing_bullets := ""
+		for m in missing:
+			missing_bullets += "\n- " + m
+		_show_graphics_error(
+			"MER INNEBANDY - FELAKTIG MAPP",
+			"Filerna ligger inte rätt i den valda mappen:\n%s\n\nSaknade filer:%s\n\nVälj mappen som innehåller både DATA och DATA_MER." % [path, missing_bullets]
+		)
+		return
+	var res: Dictionary = AssetLoader.run_extraction(resolved)
+	if not bool(res.get("ok", false)):
+		AudioManager.play_menu("no")
+		_show_graphics_error(
+			"MER INNEBANDY - IMPORT MISSLYCKADES",
+			"Uppackning misslyckades från:\n%s\n\nFel: %s" % [resolved, str(res.get("error", "okänt fel"))]
+		)
+		return
+	AudioManager.play_menu("sel1")
+	_hide_graphics_error()
+	_apply_graphics_and_reload(GameState.GraphicsMode.MER_INNEBANDY)

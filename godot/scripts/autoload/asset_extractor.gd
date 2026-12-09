@@ -63,18 +63,28 @@ static func _resolve_ci(root: String, parts: Array[String]) -> String:
 	return cur
 
 
-static func validate_data_dir(dir_path: String) -> bool:
+static func validate_data_dir_detailed(dir_path: String) -> PackedStringArray:
+	var missing := PackedStringArray()
 	if dir_path.is_empty() or not DirAccess.dir_exists_absolute(dir_path):
-		return false
-	if _resolve_ci(dir_path, ["DATA", "IBKA.BIN"]).is_empty():
-		return false
-	if _resolve_ci(dir_path, ["DATA", "MENU1.COL"]).is_empty():
-		return false
-	if _resolve_ci(dir_path, ["DATA_MER", "MODELLER", "FIELD.L3D"]).is_empty():
-		return false
-	if _resolve_ci(dir_path, ["DATA_MER", "SOUND", "0_MENY"]).is_empty():
-		return false
-	return true
+		missing.append("Mappen finns inte")
+		return missing
+	var required: Array[Array] = [
+		["DATA", "IBKA.BIN"],
+		["DATA", "MENU1.COL"],
+		["DATA_MER", "MODELLER", "FIELD.L3D"],
+		["DATA_MER", "SOUND", "0_MENY"],
+	]
+	for parts_raw in required:
+		var parts: Array[String] = []
+		for p in parts_raw:
+			parts.append(str(p))
+		if _resolve_ci(dir_path, parts).is_empty():
+			missing.append("/".join(parts))
+	return missing
+
+
+static func validate_data_dir(dir_path: String) -> bool:
+	return validate_data_dir_detailed(dir_path).is_empty()
 
 
 static func find_data_dir() -> String:

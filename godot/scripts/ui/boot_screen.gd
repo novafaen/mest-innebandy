@@ -6,6 +6,7 @@ var _progress_bar: ProgressBar
 var _buttons_box: HBoxContainer
 var _pick_btn: Button
 var _retry_btn: Button
+var _use_mest_btn: Button
 var _quit_btn: Button
 var _dir_dialog: FileDialog
 var _extracting: bool = false
@@ -13,7 +14,7 @@ var _extracting: bool = false
 
 func _ready() -> void:
 	_build_ui()
-	if AssetLoader.is_ready():
+	if GameState.is_mest_graphics() or AssetLoader.is_ready():
 		call_deferred("_finish_and_launch")
 	else:
 		call_deferred("_try_auto_extract")
@@ -89,13 +90,22 @@ func _build_ui() -> void:
 
 	_retry_btn = Button.new()
 	_retry_btn.text = "FÖRSÖK IGEN"
-	_retry_btn.custom_minimum_size = Vector2(180, 44)
+	_retry_btn.custom_minimum_size = Vector2(160, 44)
 	_retry_btn.pressed.connect(_try_auto_extract)
 	_buttons_box.add_child(_retry_btn)
 
+	_use_mest_btn = Button.new()
+	_use_mest_btn.text = "ANVÄND MEST INNEBANDY"
+	_use_mest_btn.custom_minimum_size = Vector2(220, 44)
+	_use_mest_btn.pressed.connect(func() -> void:
+		GameState.set_graphics_mode(GameState.GraphicsMode.MEST_INNEBANDY, true)
+		_finish_and_launch()
+	)
+	_buttons_box.add_child(_use_mest_btn)
+
 	_quit_btn = Button.new()
 	_quit_btn.text = "AVSLUTA"
-	_quit_btn.custom_minimum_size = Vector2(140, 44)
+	_quit_btn.custom_minimum_size = Vector2(120, 44)
 	_quit_btn.pressed.connect(func() -> void: get_tree().quit())
 	_buttons_box.add_child(_quit_btn)
 
@@ -137,9 +147,11 @@ func _on_pick_data_dir() -> void:
 func _on_dir_picked(path: String) -> void:
 	var resolved: String = AssetExtractor.resolve_picked_data_dir(path)
 	if resolved.is_empty():
+		var missing: PackedStringArray = AssetExtractor.validate_data_dir_detailed(path)
 		_show_missing_prompt(
-			"Den valda mappen saknar originalfiler:\n" + path + "\n\n"
-			+ "Välj mappen som innehåller undermapparna DATA (med IBKA.BIN, MENU1.COL) och DATA_MER (med MODELLER, GFX, SOUND)."
+			"Filerna ligger inte rätt i den valda mappen:\n" + path + "\n\n"
+			+ "Saknas: " + ", ".join(missing) + "\n\n"
+			+ "Välj mappen som innehåller undermapparna DATA (med IBKA.BIN, MENU1.COL) och DATA_MER (med MODELLER/FIELD.L3D, SOUND/0_MENY)."
 		)
 		return
 	await _run_extraction_from(resolved)
@@ -171,5 +183,6 @@ func _run_extraction_from(data_dir: String) -> void:
 func _finish_and_launch() -> void:
 	GameState.reload_teams()
 	ModelLibrary.reload_models()
-	AudioManager.reload_audio()
+	if AssetLoader.is_ready():
+		AudioManager.reload_audio()
 	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")

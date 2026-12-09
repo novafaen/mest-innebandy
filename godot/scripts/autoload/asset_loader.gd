@@ -1,5 +1,7 @@
 extends Node
 
+const ProceduralGraphics := preload("res://scripts/core/procedural_graphics.gd")
+
 var assets_root: String = ""
 
 var _tex_cache: Dictionary = {}
@@ -49,7 +51,15 @@ func resolve_path(rel_path: String) -> String:
 	return assets_root.path_join(_norm_rel(rel_path))
 
 
+func _is_mest_graphics() -> bool:
+	var gs: Node = get_node_or_null("/root/GameState")
+	return gs != null and gs.is_mest_graphics()
+
+
 func asset_exists(rel_path: String) -> bool:
+	var norm: String = _norm_rel(rel_path)
+	if _is_mest_graphics() and (norm.begins_with("ui/") or norm.begins_with("logos/")):
+		return true
 	var full: String = resolve_path(rel_path)
 	if full.is_empty():
 		return false
@@ -82,6 +92,10 @@ func load_texture(rel_path: String) -> Texture2D:
 		return null
 	if _tex_cache.has(key):
 		return _tex_cache[key]
+	if _is_mest_graphics():
+		var proc_tex: Texture2D = ProceduralGraphics.make_ui_texture(key)
+		_tex_cache[key] = proc_tex
+		return proc_tex
 	var full: String = resolve_path(key)
 	if full.is_empty():
 		return null
@@ -127,6 +141,8 @@ func load_wav(rel_path: String) -> AudioStream:
 
 
 func load_font(font_name: String) -> Font:
+	if _is_mest_graphics():
+		return ThemeDB.fallback_font
 	var norm: String = _norm_rel(font_name)
 	if not norm.contains("/"):
 		norm = "fonts/%s.fnt" % norm

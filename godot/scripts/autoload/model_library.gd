@@ -1,5 +1,7 @@
 extends Node
 
+const ProceduralGraphics := preload("res://scripts/core/procedural_graphics.gd")
+
 var _field_data: Dictionary = {}
 var _keeper_data: Dictionary = {}
 var _pl_anim_data: Dictionary = {}
@@ -42,9 +44,13 @@ const ARENA_MESH_ORDER: Array[String] = [
 ]
 
 
+func _is_mest_graphics() -> bool:
+	var gs: Node = get_node_or_null("/root/GameState")
+	return gs != null and gs.is_mest_graphics()
+
+
 func _ready() -> void:
-	if AssetLoader.is_ready():
-		reload_models()
+	reload_models()
 
 
 func reload_models() -> void:
@@ -52,6 +58,11 @@ func reload_models() -> void:
 	_field_meshes.clear()
 	_keeper_meshes.clear()
 	_player_meshes.clear()
+	if _is_mest_graphics():
+		_field_meshes = ProceduralGraphics.build_arena_meshes()
+		return
+	if not AssetLoader.is_ready():
+		return
 	_field_data = AssetLoader.load_json("models/field.json")
 	_keeper_data = AssetLoader.load_json("models/keeper.json")
 	_pl_anim_data = AssetLoader.load_json("models/pl_anim.json")
@@ -177,6 +188,10 @@ func get_kit_meshes_player(kit: Dictionary) -> Dictionary:
 	var key: String = "%s_%s_%s" % [str(kit["shirt"]), str(kit["shorts"]), str(kit["socks"])]
 	if _player_meshes.has(key):
 		return _player_meshes[key]
+	if _is_mest_graphics():
+		var proc: Dictionary = ProceduralGraphics.build_player_kit_meshes(kit)
+		_player_meshes[key] = proc
+		return proc
 	var built: Dictionary = {}
 	for nm in (_pl_anim_data.get("meshes", {}) as Dictionary).keys():
 		built[str(nm)] = _build_mesh_from_dict(_pl_anim_data, str(nm), kit)
@@ -188,6 +203,10 @@ func get_kit_meshes_keeper(kit: Dictionary) -> Dictionary:
 	var key: String = "%s_%s_%s" % [str(kit["shirt"]), str(kit["shorts"]), str(kit["socks"])]
 	if _keeper_meshes.has(key):
 		return _keeper_meshes[key]
+	if _is_mest_graphics():
+		var proc: Dictionary = ProceduralGraphics.build_keeper_kit_meshes(kit)
+		_keeper_meshes[key] = proc
+		return proc
 	var built: Dictionary = {}
 	for nm in (_keeper_data.get("meshes", {}) as Dictionary).keys():
 		built[str(nm)] = _build_mesh_from_dict(_keeper_data, str(nm), kit)
