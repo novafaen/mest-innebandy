@@ -248,8 +248,11 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 				return
 
 		# Exterior cage collision (sides & back of net so ball can go behind the goal!)
-		var min_z: float = minf(front_z, back_z) - BALL_R
-		var max_z: float = maxf(front_z, back_z) + BALL_R
+		# The front face is open: the zone starts exactly at the goal line, otherwise a
+		# shot landing within BALL_R in front of the line gets teleported behind the net.
+		var far_z: float = back_z + sgn * BALL_R
+		var min_z: float = minf(front_z, far_z)
+		var max_z: float = maxf(front_z, far_z)
 		if position.z >= min_z and position.z <= max_z and absf(position.x) <= GOAL_HALF_W + BALL_R and position.y <= GOAL_H + BALL_R:
 			# Push out along shallowest axis (back or side)
 			var dx_side: float = (GOAL_HALF_W + BALL_R) - absf(position.x)
