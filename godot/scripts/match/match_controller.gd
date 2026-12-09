@@ -1,0 +1,1286 @@
+extends Node3D
+
+enum MatchPhase { FACEOFF, PLAYING, GOAL_CELEBRATION, PERIOD_BREAK, FULL_TIME }
+
+var _phase: MatchPhase = MatchPhase.FACEOFF
+var _phase_timer: float = 1.6
+
+var _home_score: int = 0
+var _away_score: int = 0
+var _period: int = 1
+var _sudden_death: bool = false
+var _clock: float = 60.0
+
+var _ball: FloorballBall
+var _camera: Camera3D
+var _hud: MatchHUD
+
+var _home_players: Array[FieldPlayer] = []
+var _away_players: Array[FieldPlayer] = []
+var _home_keeper: Goalkeeper
+var _away_keeper: Goalkeeper
+
+var _p1_ctrl: FieldPlayer
+var _p2_ctrl: FieldPlayer
+var _p1_keeper_ctrl: bool = false
+var _p2_keeper_ctrl: bool = false
+var _p1_charge: float = 0.0
+var _p1_charging: bool = false
+var _p2_charge: float = 0.0
+var _p2_charging: bool = false
+
+var _last_scorer_node: Node3D = null
+var _last_home_chaser: FieldPlayer = null
+var _last_away_chaser: FieldPlayer = null
+var _ai_decision_t: float = 0.0
+var _cpu_shoot_delay: Array[float] = [0.0, 0.0]
+var _cpu_pass_delay: Array[float] = [0.0, 0.0]
+var _sim_speed: float = 1.0
+var _stats: Dictionary = {
+	"shots": [0, 0],
+	"saves": [0, 0],
+	"steals": [0, 0],
+	"passes": [0, 0],
+}
+
+const FORM_HOME: Array[Vector3] = [
+	Vector3(-3.2, 0.0, -9.5),  # Left Def
+	Vector3(3.2, 0.0, -9.5),   # Right Def
+	Vector3(0.0, 0.0, -2.2),   # Center
+	Vector3(-3.8, 0.0, 3.5),   # Left Wing
+	Vector3(3.8, 0.0, 3.5),    # Right Wing
+]
+
+
+func _ready() -> void:
+	_clock = float(GameState.period_seconds)
+	_build_environment_and_arena()
+	_spawn_teams()
+	_build_hud()
+	_setup_faceoff(true)
+	AudioManager.start_crowd_ambient()
+	BugReporter.register_match(self)
+	BugReporter.log_event("match", "match_start", {
+		"home": str(GameState.get_team(GameState.home_team_idx).get("name", "")),
+		"away": str(GameState.get_team(GameState.away_team_idx).get("name", "")),
+		"mode": GameState.GameMode.keys()[clampi(int(GameState.game_mode), 0, GameState.GameMode.size() - 1)],
+		"difficulty": GameState.Difficulty.keys()[clampi(int(GameState.difficulty), 0, GameState.Difficulty.size() - 1)],
+		"camera": GameState.CameraView.keys()[clampi(int(GameState.camera_view), 0, GameState.CameraView.size() - 1)],
+	})
+
+
+func _exit_tree() -> void:
+	BugReporter.unregister_match(self)
+	AudioManager.stop_crowd_ambient()
+
+
+func _build_environment_and_arena() -> void:
+	var world_env := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.05, 0.07, 0.12)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.76, 0.78, 0.82)
+	env.ambient_light_energy = 1.05
+	world_env.environment = env
+	add_child(world_env)
+
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-58.0, 32.0, 0.0)
+	sun.light_energy = 0.95
+	add_child(sun)
+
+	var arena: Node3D = ModelLibrary.build_arena_node()
+	add_child(arena)
+
+	_ball = FloorballBall.new()
+	_ball.goal_scored.connect(_on_goal_scored)
+	add_child(_ball)
+
+	_camera = Camera3D.new()
+	_camera.fov = 48.0
+	_camera.near = 0.2
+	_camera.far = 160.0
+	add_child(_camera)
+	_snap_camera()
+
+
+func _spawn_teams() -> void:
+	var h_team: Dictionary = GameState.get_team(GameState.home_team_idx)
+	var a_team: Dictionary = GameState.get_team(GameState.away_team_idx)
+	var h_kit: Dictionary = h_team.get("kit", {})
+	var clash: Dictionary = GameState.get_away_kit_override(GameState.home_team_idx, GameState.away_team_idx)
+	var a_kit: Dictionary = clash if not clash.is_empty() else a_team.get("kit", {})
+
+	var h_roster: Array = h_team.get("players", [])
+	var a_roster: Array = a_team.get("players", [])
+
+	_home_keeper = Goalkeeper.new()
+	_home_keeper.setup(0, h_roster[0] if h_roster.size() > 0 else {}, h_kit)
+	_home_keeper.ball_caught.connect(_on_keeper_caught)
+	_home_keeper.outlet_thrown.connect(_on_keeper_outlet_thrown)
+	_home_keeper.shot_saved.connect(_on_keeper_shot_saved)
+	add_child(_home_keeper)
+
+	_away_keeper = Goalkeeper.new()
+	_away_keeper.setup(1, a_roster[0] if a_roster.size() > 0 else {}, a_kit)
+	_away_keeper.ball_caught.connect(_on_keeper_caught)
+	_away_keeper.outlet_thrown.connect(_on_keeper_outlet_thrown)
+	_away_keeper.shot_saved.connect(_on_keeper_shot_saved)
+	add_child(_away_keeper)
+
+	for i in range(5):
+		var hp := FieldPlayer.new()
+		var pdata_h: Dictionary = h_roster[i + 1] if i + 1 < h_roster.size() else {}
+		hp.setup(0, i + 1, pdata_h, h_kit, FORM_HOME[i])
+		add_child(hp)
+		_home_players.append(hp)
+
+		var ap := FieldPlayer.new()
+		var pdata_a: Dictionary = a_roster[i + 1] if i + 1 < a_roster.size() else {}
+		var a_anchor := Vector3(-FORM_HOME[i].x, 0.0, -FORM_HOME[i].z)
+		ap.setup(1, i + 1, pdata_a, a_kit, a_anchor)
+		add_child(ap)
+		_away_players.append(ap)
+
+	if not _is_ai_vs_ai():
+		_set_p1_controlled(_home_players[2])
+		if GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+			_set_p2_controlled(_away_players[2])
+
+
+func _is_ai_vs_ai() -> bool:
+	return GameState.game_mode == GameState.GameMode.AI_VS_AI
+
+
+func _get_team_difficulty(side: int) -> GameState.Difficulty:
+	if _is_ai_vs_ai():
+		return GameState.ai_home_difficulty if side == 0 else GameState.ai_away_difficulty
+	return GameState.difficulty
+
+
+func _on_keeper_shot_saved(keeper: Goalkeeper) -> void:
+	var gk_side: int = 0 if keeper == _home_keeper else 1
+	_stats["saves"][gk_side] += 1
+
+
+func _cycle_sim_speed() -> void:
+	if is_equal_approx(_sim_speed, 1.0):
+		_sim_speed = 2.0
+	elif is_equal_approx(_sim_speed, 2.0):
+		_sim_speed = 4.0
+	else:
+		_sim_speed = 1.0
+	_hud.refresh_pause_labels(_sim_speed)
+
+
+func _build_hud() -> void:
+	_hud = MatchHUD.new()
+	add_child(_hud)
+	_hud.set_teams(
+		GameState.get_team(GameState.home_team_idx),
+		GameState.get_team(GameState.away_team_idx),
+		GameState.game_mode == GameState.GameMode.FRIENDLY_2P,
+		_is_ai_vs_ai()
+	)
+	_hud.pause_resume.connect(func() -> void: _toggle_pause(false))
+	_hud.pause_toggle_camera.connect(func() -> void:
+		_cycle_camera()
+		_hud.refresh_pause_labels(_sim_speed)
+	)
+	_hud.pause_cycle_difficulty.connect(func() -> void:
+		GameState.difficulty = ((int(GameState.difficulty) + 1) % 3) as GameState.Difficulty
+		_hud.refresh_pause_labels(_sim_speed)
+	)
+	_hud.pause_toggle_debug.connect(func() -> void:
+		GameState.debug_ai_overlay = not GameState.debug_ai_overlay
+		_hud.refresh_pause_labels(_sim_speed)
+	)
+	_hud.pause_cycle_home_ai_diff.connect(func() -> void:
+		GameState.ai_home_difficulty = ((int(GameState.ai_home_difficulty) + 1) % 3) as GameState.Difficulty
+		_hud.refresh_pause_labels(_sim_speed)
+	)
+	_hud.pause_cycle_away_ai_diff.connect(func() -> void:
+		GameState.ai_away_difficulty = ((int(GameState.ai_away_difficulty) + 1) % 3) as GameState.Difficulty
+		_hud.refresh_pause_labels(_sim_speed)
+	)
+	_hud.pause_cycle_sim_speed.connect(_cycle_sim_speed)
+	_hud.pause_restart.connect(func() -> void:
+		get_tree().paused = false
+		get_tree().reload_current_scene()
+	)
+	_hud.pause_quit.connect(func() -> void:
+		get_tree().paused = false
+		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+	)
+	_hud.match_end_continue.connect(_on_match_end_continue)
+
+
+func _set_p1_controlled(fp: FieldPlayer) -> void:
+	if _p1_keeper_ctrl:
+		_p1_keeper_ctrl = false
+		if _home_keeper != null and is_instance_valid(_home_keeper):
+			_home_keeper.set_controlled(false, 0)
+	var prev: FieldPlayer = _p1_ctrl
+	if _p1_ctrl != null and is_instance_valid(_p1_ctrl):
+		_p1_ctrl.set_controlled(false, 0)
+	_p1_ctrl = fp
+	if _p1_ctrl != null:
+		_p1_ctrl.set_controlled(true, 1)
+	if prev != _p1_ctrl and _p1_ctrl != null:
+		BugReporter.log_event("player", "control_switch", {
+			"slot": 1,
+			"from": prev.get_debug_id() if (prev != null and is_instance_valid(prev)) else "none",
+			"to": _p1_ctrl.get_debug_id(),
+		})
+
+
+func _set_p2_controlled(fp: FieldPlayer) -> void:
+	if _p2_keeper_ctrl:
+		_p2_keeper_ctrl = false
+		if _away_keeper != null and is_instance_valid(_away_keeper):
+			_away_keeper.set_controlled(false, 0)
+	var prev: FieldPlayer = _p2_ctrl
+	if _p2_ctrl != null and is_instance_valid(_p2_ctrl):
+		_p2_ctrl.set_controlled(false, 0)
+	_p2_ctrl = fp
+	if _p2_ctrl != null:
+		_p2_ctrl.set_controlled(true, 2)
+	if prev != _p2_ctrl and _p2_ctrl != null:
+		BugReporter.log_event("player", "control_switch", {
+			"slot": 2,
+			"from": prev.get_debug_id() if (prev != null and is_instance_valid(prev)) else "none",
+			"to": _p2_ctrl.get_debug_id(),
+		})
+
+
+func _on_keeper_caught(keeper: Goalkeeper) -> void:
+	if keeper == _home_keeper and not _is_ai_vs_ai():
+		var prev_id: String = _p1_ctrl.get_debug_id() if (_p1_ctrl != null and is_instance_valid(_p1_ctrl)) else "none"
+		_p1_keeper_ctrl = true
+		_p1_charging = false
+		_p1_charge = 0.0
+		if _p1_ctrl != null and is_instance_valid(_p1_ctrl):
+			_p1_ctrl.set_controlled(false, 0)
+		_home_keeper.set_controlled(true, 1)
+		BugReporter.log_event("player", "control_switch", {
+			"slot": 1,
+			"from": prev_id,
+			"to": _home_keeper.get_debug_id(),
+		})
+	elif keeper == _away_keeper and GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+		var prev_id2: String = _p2_ctrl.get_debug_id() if (_p2_ctrl != null and is_instance_valid(_p2_ctrl)) else "none"
+		_p2_keeper_ctrl = true
+		_p2_charging = false
+		_p2_charge = 0.0
+		if _p2_ctrl != null and is_instance_valid(_p2_ctrl):
+			_p2_ctrl.set_controlled(false, 0)
+		_away_keeper.set_controlled(true, 2)
+		BugReporter.log_event("player", "control_switch", {
+			"slot": 2,
+			"from": prev_id2,
+			"to": _away_keeper.get_debug_id(),
+		})
+
+
+func _on_keeper_outlet_thrown(keeper: Goalkeeper, target_mate: FieldPlayer) -> void:
+	if keeper == _home_keeper and _p1_keeper_ctrl:
+		_p1_keeper_ctrl = false
+		_p1_charging = false
+		_p1_charge = 0.0
+		_home_keeper.set_controlled(false, 0)
+		var next_fp: FieldPlayer = target_mate if target_mate != null else _find_closest_player(_home_players, _ball.position)
+		if next_fp != null:
+			_p1_ctrl = next_fp
+			next_fp.set_controlled(true, 1)
+			BugReporter.log_event("player", "control_switch", {
+				"slot": 1,
+				"from": _home_keeper.get_debug_id(),
+				"to": next_fp.get_debug_id(),
+			})
+	elif keeper == _away_keeper and _p2_keeper_ctrl:
+		_p2_keeper_ctrl = false
+		_p2_charging = false
+		_p2_charge = 0.0
+		_away_keeper.set_controlled(false, 0)
+		var next_fp2: FieldPlayer = target_mate if target_mate != null else _find_closest_player(_away_players, _ball.position)
+		if next_fp2 != null:
+			_p2_ctrl = next_fp2
+			next_fp2.set_controlled(true, 2)
+			BugReporter.log_event("player", "control_switch", {
+				"slot": 2,
+				"from": _away_keeper.get_debug_id(),
+				"to": next_fp2.get_debug_id(),
+			})
+
+
+func _setup_faceoff(play_intro_comm: bool = false) -> void:
+	_phase = MatchPhase.FACEOFF
+	_phase_timer = 1.4
+	_p1_keeper_ctrl = false
+	_p2_keeper_ctrl = false
+	_cpu_shoot_delay = [0.0, 0.0]
+	_cpu_pass_delay = [0.0, 0.0]
+	_p1_charging = false
+	_p1_charge = 0.0
+	_p2_charging = false
+	_p2_charge = 0.0
+	_ball.reset_center()
+	_home_keeper.reset_crease()
+	_away_keeper.reset_crease()
+
+	# Place players around center circle for clean faceoff
+	var face_home := [Vector3(-3.0, 0.0, -7.5), Vector3(3.0, 0.0, -7.5), Vector3(0.0, 0.0, -0.9), Vector3(-4.2, 0.0, -1.8), Vector3(4.2, 0.0, -1.8)]
+	for i in range(5):
+		_home_players[i].position = face_home[i]
+		_home_players[i].vel = Vector3.ZERO
+		_home_players[i].facing_dir = Vector3(0.0, 0.0, 1.0)
+		_home_players[i].celebrate_timer = 0.0
+		_home_players[i].ai_tackle_timer = 0.0
+		_home_players[i].possession_shield_timer = 0.0
+
+		_away_players[i].position = Vector3(-face_home[i].x, 0.0, -face_home[i].z)
+		_away_players[i].vel = Vector3.ZERO
+		_away_players[i].facing_dir = Vector3(0.0, 0.0, -1.0)
+		_away_players[i].celebrate_timer = 0.0
+		_away_players[i].ai_tackle_timer = 0.0
+		_away_players[i].possession_shield_timer = 0.0
+
+	if not _is_ai_vs_ai():
+		_set_p1_controlled(_home_players[2])
+		if GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+			_set_p2_controlled(_away_players[2])
+
+	var sub_txt: String = "SUDDEN DEATH!" if _sudden_death else "PERIOD %d" % _period
+	_hud.show_banner("TEKNING!", sub_txt, 3)
+	if play_intro_comm:
+		AudioManager.play_commentator("mstart", true)
+	BugReporter.log_event("match", "faceoff_setup", {
+		"period": _period,
+		"sudden_death": _sudden_death,
+		"score": "%d-%d" % [_home_score, _away_score],
+	})
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("pause_game") and _phase != MatchPhase.FULL_TIME:
+		_toggle_pause(not get_tree().paused)
+		get_viewport().set_input_as_handled()
+		return
+	if get_tree().paused:
+		return
+	if event.is_action_pressed("toggle_camera"):
+		_cycle_camera()
+		get_viewport().set_input_as_handled()
+		return
+
+	if _is_ai_vs_ai():
+		if event.is_action_pressed("p1_pass"):
+			GameState.debug_ai_overlay = not GameState.debug_ai_overlay
+			_hud.refresh_pause_labels(_sim_speed)
+			get_viewport().set_input_as_handled()
+		elif event.is_action_pressed("p1_shoot"):
+			_cycle_sim_speed()
+			get_viewport().set_input_as_handled()
+		return
+
+	if _phase != MatchPhase.PLAYING:
+		return
+
+	# Double-tap sprint & action handling for P1 & P2 (including goalkeeper possession)
+	if _p1_keeper_ctrl and _ball.owner_player == _home_keeper:
+		if event.is_action_pressed("p1_pass"):
+			_home_keeper.throw_outlet(_ball, _home_players, _away_players, _get_move_vec("p1"), false, 0.5)
+		if event.is_action_pressed("p1_shoot"):
+			_p1_charging = true
+			_p1_charge = 0.0
+			BugReporter.log_event("input", "charge_start", {"slot": 1, "player": _home_keeper.get_debug_id()})
+		if event.is_action_released("p1_shoot") and _p1_charging:
+			_home_keeper.throw_outlet(_ball, _home_players, _away_players, _get_move_vec("p1"), true, _p1_charge)
+			_p1_charging = false
+			_p1_charge = 0.0
+	elif _p1_ctrl != null:
+		var tap1 := Vector2.ZERO
+		if event.is_action_pressed("p1_left"): tap1.x -= 1.0
+		if event.is_action_pressed("p1_right"): tap1.x += 1.0
+		if event.is_action_pressed("p1_up"): tap1.y -= 1.0
+		if event.is_action_pressed("p1_down"): tap1.y += 1.0
+		if tap1 != Vector2.ZERO:
+			_p1_ctrl.register_direction_tap(tap1)
+
+		if event.is_action_pressed("p1_pass"):
+			_handle_pass_or_switch(0, _p1_ctrl, _get_move_vec("p1"))
+		if event.is_action_pressed("p1_shoot"):
+			if _ball.owner_player == _p1_ctrl:
+				_p1_charging = true
+				_p1_charge = 0.0
+				BugReporter.log_event("input", "charge_start", {"slot": 1, "player": _p1_ctrl.get_debug_id()})
+			else:
+				_handle_tackle(_p1_ctrl)
+		if event.is_action_released("p1_shoot") and _p1_charging:
+			_release_shot(_p1_ctrl, _p1_charge, _get_move_vec("p1"))
+			_p1_charging = false
+			_p1_charge = 0.0
+
+	if GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+		if _p2_keeper_ctrl and _ball.owner_player == _away_keeper:
+			if event.is_action_pressed("p2_pass"):
+				_away_keeper.throw_outlet(_ball, _away_players, _home_players, _get_move_vec("p2"), false, 0.5)
+			if event.is_action_pressed("p2_shoot"):
+				_p2_charging = true
+				_p2_charge = 0.0
+				BugReporter.log_event("input", "charge_start", {"slot": 2, "player": _away_keeper.get_debug_id()})
+			if event.is_action_released("p2_shoot") and _p2_charging:
+				_away_keeper.throw_outlet(_ball, _away_players, _home_players, _get_move_vec("p2"), true, _p2_charge)
+				_p2_charging = false
+				_p2_charge = 0.0
+		elif _p2_ctrl != null:
+			var tap2 := Vector2.ZERO
+			if event.is_action_pressed("p2_left"): tap2.x -= 1.0
+			if event.is_action_pressed("p2_right"): tap2.x += 1.0
+			if event.is_action_pressed("p2_up"): tap2.y -= 1.0
+			if event.is_action_pressed("p2_down"): tap2.y += 1.0
+			if tap2 != Vector2.ZERO:
+				_p2_ctrl.register_direction_tap(tap2)
+
+			if event.is_action_pressed("p2_pass"):
+				_handle_pass_or_switch(1, _p2_ctrl, _get_move_vec("p2"))
+			if event.is_action_pressed("p2_shoot"):
+				if _ball.owner_player == _p2_ctrl:
+					_p2_charging = true
+					_p2_charge = 0.0
+					BugReporter.log_event("input", "charge_start", {"slot": 2, "player": _p2_ctrl.get_debug_id()})
+				else:
+					_handle_tackle(_p2_ctrl)
+			if event.is_action_released("p2_shoot") and _p2_charging:
+				_release_shot(_p2_ctrl, _p2_charge, _get_move_vec("p2"))
+				_p2_charging = false
+				_p2_charge = 0.0
+
+
+func _toggle_pause(pause: bool) -> void:
+	if pause:
+		_p1_charging = false
+		_p1_charge = 0.0
+		_p2_charging = false
+		_p2_charge = 0.0
+	get_tree().paused = pause
+	if pause:
+		_hud.refresh_pause_labels(_sim_speed)
+	_hud.set_paused(pause)
+	BugReporter.log_event("match", "pause_toggle", {"paused": pause})
+
+
+func _cycle_camera() -> void:
+	GameState.camera_view = GameState.CameraView.LENGTH if GameState.camera_view == GameState.CameraView.WIDTH else GameState.CameraView.WIDTH
+	AudioManager.play_sfx("cam1" if GameState.camera_view == GameState.CameraView.WIDTH else "cam2", -3.0)
+	BugReporter.log_event("match", "toggle_camera", {
+		"view": "WIDTH" if GameState.camera_view == GameState.CameraView.WIDTH else "LENGTH",
+	})
+
+
+func _get_move_vec(prefix: String) -> Vector3:
+	var x: float = Input.get_axis(prefix + "_left", prefix + "_right")
+	var y: float = Input.get_axis(prefix + "_up", prefix + "_down")
+	var raw := Vector2(x, y)
+	if raw.length() < 0.12:
+		return Vector3.ZERO
+	if raw.length() > 1.0:
+		raw = raw.normalized()
+	if GameState.camera_view == GameState.CameraView.WIDTH:
+		# Side TV camera at -X looking toward +X: screen right = +Z, screen up = +X
+		return Vector3(-raw.y, 0.0, raw.x)
+	# Length camera at -Z looking toward +Z: screen right = -X, screen up = +Z
+	return Vector3(-raw.x, 0.0, -raw.y)
+
+
+func _process(delta: float) -> void:
+	_update_camera(delta)
+	_hud.update_score_clock(_home_score, _away_score, _period, _sudden_death, _clock)
+	var bar_p1: Node3D = _home_keeper if _p1_keeper_ctrl else _p1_ctrl
+	var bar_p2: Node3D = _away_keeper if _p2_keeper_ctrl else _p2_ctrl
+	if _is_ai_vs_ai() and _ball != null:
+		if _ball.owner_player is FieldPlayer:
+			var fp_own: FieldPlayer = _ball.owner_player
+			if fp_own.team_side == 0:
+				bar_p1 = fp_own
+			else:
+				bar_p2 = fp_own
+		elif _ball.owner_player == _home_keeper:
+			bar_p1 = _home_keeper
+		elif _ball.owner_player == _away_keeper:
+			bar_p2 = _away_keeper
+	_hud.update_player_bars(bar_p1, _p1_charge, bar_p2, _p2_charge)
+
+	var phase_delta: float = delta * (_sim_speed if _is_ai_vs_ai() else 1.0)
+	if _phase == MatchPhase.FACEOFF:
+		_phase_timer -= phase_delta
+		if _phase_timer <= 0.0:
+			_hud.hide_banner()
+			_phase = MatchPhase.PLAYING
+			AudioManager.play_sfx("whist", -2.0)
+			# Small drop bounce
+			_ball.vel = Vector3(randf_range(-0.6, 0.6), 1.4, randf_range(-0.4, 0.4))
+			BugReporter.log_event("match", "faceoff_drop", {"period": _period})
+		_push_ai_debug_update()
+		return
+
+	if _phase == MatchPhase.GOAL_CELEBRATION:
+		for p in _home_players + _away_players:
+			p.step_movement(phase_delta, Vector3.ZERO, false, 1.0)
+		_ball.step_physics(phase_delta)
+		_phase_timer -= phase_delta
+		if _phase_timer <= 0.0:
+			_hud.hide_banner()
+			if _sudden_death:
+				_finish_match()
+			else:
+				_setup_faceoff(false)
+		_push_ai_debug_update()
+		return
+
+	if _phase == MatchPhase.PERIOD_BREAK:
+		_phase_timer -= phase_delta
+		if _phase_timer <= 0.0:
+			_hud.hide_banner()
+			_setup_faceoff(false)
+		_push_ai_debug_update()
+		return
+
+	if _phase == MatchPhase.FULL_TIME:
+		_push_ai_debug_update()
+		return
+
+	# --- MatchPhase.PLAYING ---
+	var sub_steps: int = int(roundf(_sim_speed)) if _is_ai_vs_ai() else 1
+	for _s in range(sub_steps):
+		if _phase != MatchPhase.PLAYING:
+			break
+		_step_playing_tick(delta)
+	_push_ai_debug_update()
+
+
+func _push_ai_debug_update() -> void:
+	var diff_names := ["NYBÖRJARE", "ORIGINAL", "ELITSERIEN"]
+	var owner_txt: String = "LÖS"
+	if _ball != null and _ball.owner_player != null and is_instance_valid(_ball.owner_player) and _ball.owner_player.has_method("get_debug_id"):
+		owner_txt = _ball.owner_player.get_debug_id()
+	var dbg_stats: Dictionary = {
+		"is_ai_vs_ai": _is_ai_vs_ai(),
+		"home_diff": diff_names[clampi(int(_get_team_difficulty(0)), 0, 2)],
+		"away_diff": diff_names[clampi(int(_get_team_difficulty(1)), 0, 2)],
+		"shots": _stats["shots"],
+		"saves": _stats["saves"],
+		"steals": _stats["steals"],
+		"passes": _stats["passes"],
+		"sim_speed": _sim_speed,
+		"ball_owner": owner_txt,
+		"home_chaser": _last_home_chaser.get_debug_id() if (_last_home_chaser != null and is_instance_valid(_last_home_chaser)) else "-",
+		"away_chaser": _last_away_chaser.get_debug_id() if (_last_away_chaser != null and is_instance_valid(_last_away_chaser)) else "-",
+	}
+	_hud.update_ai_debug(_camera, _ball, _home_players, _away_players, _home_keeper, _away_keeper, dbg_stats)
+
+
+func _step_playing_tick(delta: float) -> void:
+	if not _is_ai_vs_ai():
+		if _p1_charging:
+			if _p1_keeper_ctrl:
+				if _ball.owner_player != _home_keeper:
+					_p1_charging = false
+					_p1_charge = 0.0
+				elif not Input.is_action_pressed("p1_shoot"):
+					BugReporter.log_event("input", "charge_auto_release", {"slot": 1, "charge": snappedf(_p1_charge, 0.01)})
+					_home_keeper.throw_outlet(_ball, _home_players, _away_players, _get_move_vec("p1"), true, _p1_charge)
+					_p1_charging = false
+					_p1_charge = 0.0
+				else:
+					_p1_charge = minf(1.0, _p1_charge + delta / 0.65)
+			elif _ball.owner_player != _p1_ctrl:
+				_p1_charging = false
+				_p1_charge = 0.0
+			elif not Input.is_action_pressed("p1_shoot"):
+				BugReporter.log_event("input", "charge_auto_release", {"slot": 1, "charge": snappedf(_p1_charge, 0.01)})
+				_release_shot(_p1_ctrl, _p1_charge, _get_move_vec("p1"))
+				_p1_charging = false
+				_p1_charge = 0.0
+			else:
+				_p1_charge = minf(1.0, _p1_charge + delta / 0.65)
+
+		if _p2_charging:
+			if _p2_keeper_ctrl:
+				if _ball.owner_player != _away_keeper:
+					_p2_charging = false
+					_p2_charge = 0.0
+				elif not Input.is_action_pressed("p2_shoot"):
+					BugReporter.log_event("input", "charge_auto_release", {"slot": 2, "charge": snappedf(_p2_charge, 0.01)})
+					_away_keeper.throw_outlet(_ball, _away_players, _home_players, _get_move_vec("p2"), true, _p2_charge)
+					_p2_charging = false
+					_p2_charge = 0.0
+				else:
+					_p2_charge = minf(1.0, _p2_charge + delta / 0.65)
+			elif _ball.owner_player != _p2_ctrl:
+				_p2_charging = false
+				_p2_charge = 0.0
+			elif not Input.is_action_pressed("p2_shoot"):
+				BugReporter.log_event("input", "charge_auto_release", {"slot": 2, "charge": snappedf(_p2_charge, 0.01)})
+				_release_shot(_p2_ctrl, _p2_charge, _get_move_vec("p2"))
+				_p2_charging = false
+				_p2_charge = 0.0
+			else:
+				_p2_charge = minf(1.0, _p2_charge + delta / 0.65)
+
+	_step_all_players(delta)
+	_ball.step_physics(delta)
+	_check_loose_ball_pickup()
+
+	var home_diff: GameState.Difficulty = _get_team_difficulty(0)
+	var away_diff: GameState.Difficulty = _get_team_difficulty(1)
+	var home_human: bool = not _is_ai_vs_ai()
+	var away_human: bool = GameState.game_mode == GameState.GameMode.FRIENDLY_2P
+	_home_keeper.step_keeper(delta, _ball, _home_players, home_diff == GameState.Difficulty.KID_EASY, _away_players, home_human, _get_move_vec("p1") if home_human else Vector3.ZERO)
+	_away_keeper.step_keeper(delta, _ball, _away_players, away_diff == GameState.Difficulty.KID_EASY, _home_players, away_human, _get_move_vec("p2") if away_human else Vector3.ZERO)
+	if _p1_keeper_ctrl and _ball.owner_player != _home_keeper:
+		_on_keeper_outlet_thrown(_home_keeper, null)
+	if _p2_keeper_ctrl and _ball.owner_player != _away_keeper:
+		_on_keeper_outlet_thrown(_away_keeper, null)
+
+	# Clock countdown
+	if not _sudden_death:
+		var prev_sec: int = int(ceilf(_clock))
+		_clock -= delta
+		var cur_sec: int = int(ceilf(_clock))
+		if cur_sec <= 5 and cur_sec >= 1 and cur_sec != prev_sec:
+			AudioManager.play_sfx("tick", -2.0)
+		if _clock <= 0.0:
+			_clock = 0.0
+			_on_period_ended()
+
+
+func _step_all_players(delta: float) -> void:
+	_ai_decision_t += delta
+	for s in range(2):
+		if _cpu_shoot_delay[s] > 0.0:
+			_cpu_shoot_delay[s] -= delta
+		if _cpu_pass_delay[s] > 0.0:
+			_cpu_pass_delay[s] -= delta
+
+	var ai_vs_ai: bool = _is_ai_vs_ai()
+	var home_diff: GameState.Difficulty = _get_team_difficulty(0)
+	var away_diff: GameState.Difficulty = _get_team_difficulty(1)
+	var home_speed_mult: float
+	if ai_vs_ai:
+		home_speed_mult = 0.78 if home_diff == GameState.Difficulty.KID_EASY else (1.06 if home_diff == GameState.Difficulty.PRO else 0.94)
+	else:
+		home_speed_mult = 1.12 if home_diff == GameState.Difficulty.KID_EASY else 1.0
+	var away_speed_mult: float = 0.78 if away_diff == GameState.Difficulty.KID_EASY else (1.06 if away_diff == GameState.Difficulty.PRO else 0.94)
+
+	var p1_move: Vector3 = _get_move_vec("p1") if not ai_vs_ai else Vector3.ZERO
+	var p2_move: Vector3 = _get_move_vec("p2") if GameState.game_mode == GameState.GameMode.FRIENDLY_2P else Vector3.ZERO
+
+	var is_loose: bool = (_ball.owner_player == null)
+	var home_exclude: FieldPlayer = null if (ai_vs_ai or _p1_keeper_ctrl) else _p1_ctrl
+	var away_exclude: FieldPlayer = null if (ai_vs_ai or _p2_keeper_ctrl or GameState.game_mode != GameState.GameMode.FRIENDLY_2P) else _p2_ctrl
+	var home_chaser: FieldPlayer = _find_closest_player(_home_players, _ball.position, home_exclude, is_loose)
+	var away_chaser: FieldPlayer = _find_closest_player(_away_players, _ball.position, away_exclude, is_loose)
+	_last_home_chaser = home_chaser
+	_last_away_chaser = away_chaser
+
+	for hp in _home_players:
+		var move: Vector3 = Vector3.ZERO
+		if not ai_vs_ai and not _p1_keeper_ctrl and hp == _p1_ctrl:
+			move = p1_move
+			hp.set_ai_state("HUMAN_P1", hp.position + move)
+		else:
+			move = _compute_ai_move(hp, 0, hp == home_chaser, delta)
+		hp.step_movement(delta, move, _ball.owner_player == hp, home_speed_mult)
+
+	for ap in _away_players:
+		var move: Vector3 = Vector3.ZERO
+		if not ai_vs_ai and not _p2_keeper_ctrl and GameState.game_mode == GameState.GameMode.FRIENDLY_2P and ap == _p2_ctrl:
+			move = p2_move
+			ap.set_ai_state("HUMAN_P2", ap.position + move)
+		else:
+			move = _compute_ai_move(ap, 1, ap == away_chaser, delta)
+		ap.step_movement(delta, move, _ball.owner_player == ap, away_speed_mult)
+
+	# Player-to-player soft separation
+	var all_fp: Array[FieldPlayer] = _home_players + _away_players
+	for i in range(all_fp.size()):
+		for j in range(i + 1, all_fp.size()):
+			var a: FieldPlayer = all_fp[i]
+			var b: FieldPlayer = all_fp[j]
+			var diff: Vector3 = a.position - b.position
+			diff.y = 0.0
+			var dist: float = diff.length()
+			if dist < 0.75 and dist > 0.001:
+				var push: Vector3 = diff.normalized() * ((0.75 - dist) * 0.5)
+				a.position += push
+				b.position -= push
+				a.clamp_to_rink()
+				b.clamp_to_rink()
+
+
+func _find_closest_player(list: Array[FieldPlayer], pos: Vector3, exclude: FieldPlayer = null, skip_stunned: bool = false) -> FieldPlayer:
+	var best: FieldPlayer = null
+	var best_d: float = 9999.0
+	for fp in list:
+		if fp == exclude:
+			continue
+		if skip_stunned and fp.steal_stun_timer > 0.0:
+			continue
+		var d: float = fp.position.distance_squared_to(pos)
+		if d < best_d:
+			best_d = d
+			best = fp
+	if best == null and skip_stunned:
+		return _find_closest_player(list, pos, exclude, false)
+	return best
+
+
+func _steer_around_goals(from_pos: Vector3, target_pos: Vector3) -> Vector3:
+	var dz: float = target_pos.z - from_pos.z
+	if absf(dz) < 0.05:
+		return target_pos
+	for sgn in [-1.0, 1.0]:
+		var z_front: float = sgn * FloorballBall.GOAL_Z
+		var z_back: float = sgn * FloorballBall.GOAL_BACK_Z
+		var z_mid: float = (z_front + z_back) * 0.5
+		var z_min: float = minf(z_front, z_back) - 0.30
+		var z_max: float = maxf(z_front, z_back) + 0.30
+		var from_in_or_behind: bool = (from_pos.z <= z_mid and target_pos.z > z_mid) or (from_pos.z >= z_mid and target_pos.z < z_mid)
+		var straddles_band: bool = (minf(from_pos.z, target_pos.z) <= z_max and maxf(from_pos.z, target_pos.z) >= z_min)
+		if from_in_or_behind and straddles_band:
+			var t: float = clampf((z_mid - from_pos.z) / dz, 0.0, 1.0)
+			var cross_x: float = lerpf(from_pos.x, target_pos.x, t)
+			if absf(cross_x) < FloorballBall.GOAL_HALF_W + 0.55:
+				var side_x: float = 1.65 if from_pos.x >= 0.0 else -1.65
+				return Vector3(side_x, 0.0, z_mid)
+	return target_pos
+
+
+func _find_open_ai_pass_target(side: int, actor: FieldPlayer, opps: Array[FieldPlayer]) -> FieldPlayer:
+	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
+	var attack_z: float = 1.0 if side == 0 else -1.0
+	var opp_goal_z: float = attack_z * FloorballBall.GOAL_Z
+	var best_mate: FieldPlayer = null
+	var best_score: float = -1.0
+	var a := Vector2(actor.position.x, actor.position.z)
+
+	for m in mates:
+		if m == actor:
+			continue
+		var dist: float = actor.position.distance_to(m.position)
+		if dist < 2.0:
+			continue
+		var b := Vector2(m.position.x, m.position.z)
+		var ab := b - a
+		var len_sq: float = ab.length_squared()
+
+		var min_opp_d: float = 999.0
+		var min_lane_d: float = 999.0
+		for opp in opps:
+			var od: float = opp.position.distance_to(m.position)
+			if od < min_opp_d:
+				min_opp_d = od
+			if len_sq > 0.001:
+				var p := Vector2(opp.position.x, opp.position.z)
+				var proj: float = (p - a).dot(ab) / len_sq
+				if proj > 0.05 and proj < 0.95:
+					var ld: float = p.distance_to(a + ab * proj)
+					if ld < min_lane_d:
+						min_lane_d = ld
+
+		var crease_penalty: float = 0.0
+		if len_sq > 0.001:
+			var g := Vector2(0.0, opp_goal_z)
+			var g_proj: float = (g - a).dot(ab) / len_sq
+			if g_proj > 0.05 and g_proj < 0.95:
+				var g_dist: float = g.distance_to(a + ab * g_proj)
+				if g_dist < 1.4:
+					crease_penalty = (1.4 - g_dist) * 4.0
+
+		var forward_gain: float = (m.position.z - actor.position.z) * attack_z
+		var score: float = clampf(forward_gain * 0.25, -1.5, 2.5) + minf(min_opp_d, 5.0) * 0.7 - crease_penalty
+		if min_lane_d < 1.3:
+			score -= (1.3 - min_lane_d) * 5.0
+		if score > best_score:
+			best_score = score
+			best_mate = m
+
+	return best_mate
+
+
+func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float) -> Vector3:
+	var attack_z: float = 1.0 if side == 0 else -1.0
+	var goal_pos := Vector3(0.0, 0.0, attack_z * 16.5)
+	var team_diff: GameState.Difficulty = _get_team_difficulty(side)
+
+	# CPU owns the ball!
+	if _ball.owner_player == fp:
+		fp.ai_tackle_timer = 0.0
+		var dist_to_goal: float = fp.position.distance_to(goal_pos)
+		var in_front_of_goal: bool = (side == 0 and fp.position.z < 15.6) or (side == 1 and fp.position.z > -15.6)
+		var in_slot: bool = in_front_of_goal and ((side == 0 and fp.position.z > 8.5) or (side == 1 and fp.position.z < -8.5))
+		if in_front_of_goal and (in_slot or dist_to_goal < 7.5):
+			if _cpu_shoot_delay[side] <= 0.0:
+				fp.set_ai_state("CARRY_SHOOT", goal_pos)
+				var aim_corner: float = randf_range(-0.55, 0.55)
+				if team_diff == GameState.Difficulty.NORMAL:
+					aim_corner = randf_range(-0.88, 0.88)
+				elif team_diff == GameState.Difficulty.PRO:
+					var opp_gk: Goalkeeper = _away_keeper if side == 0 else _home_keeper
+					var open_side: float = -1.0 if opp_gk.position.x >= 0.0 else 1.0
+					aim_corner = open_side * randf_range(0.55, 0.95)
+				var pwr: float = 0.25 if team_diff == GameState.Difficulty.KID_EASY else randf_range(0.35, 0.85)
+				_release_shot(fp, pwr, Vector3(aim_corner, 0.0, attack_z))
+				_cpu_shoot_delay[side] = 0.6
+				return Vector3.ZERO
+		# Pass if pressured by opponent and an open lane exists
+		var opps: Array[FieldPlayer] = _away_players if side == 0 else _home_players
+		var nearest_opp: FieldPlayer = _find_closest_player(opps, fp.position)
+		var in_own_zone: bool = (side == 0 and fp.position.z < -8.0) or (side == 1 and fp.position.z > 8.0)
+		var pass_press_dist: float = 4.5 if in_own_zone else 2.6
+		var pass_rate: float = 6.0 if in_own_zone else 2.8
+		if nearest_opp != null and nearest_opp.position.distance_to(fp.position) < pass_press_dist and _cpu_pass_delay[side] <= 0.0:
+			if randf() < pass_rate * delta:
+				var open_mate: FieldPlayer = _find_open_ai_pass_target(side, fp, opps)
+				if open_mate != null:
+					fp.set_ai_state("CARRY_PASS", open_mate.position)
+					var aim_dir: Vector3 = open_mate.position - fp.position
+					aim_dir.y = 0.0
+					_handle_pass_or_switch(side, fp, aim_dir.normalized())
+					_cpu_pass_delay[side] = 0.65
+					return Vector3.ZERO
+		var drive_x: float = clampf(-fp.position.x * 0.3, -2.5, 2.5)
+		if in_own_zone and nearest_opp != null and nearest_opp.position.distance_to(fp.position) < 5.0:
+			drive_x = clampf(fp.position.x + (3.2 if fp.position.x >= nearest_opp.position.x else -3.2), -6.5, 6.5)
+		var drive_target := Vector3(drive_x, 0.0, attack_z * 12.5)
+		var steer_target: Vector3 = _steer_around_goals(fp.position, drive_target)
+		fp.set_ai_state("CARRY_DRIVE", steer_target)
+		var drive: Vector3 = steer_target - fp.position
+		drive.y = 0.0
+		return drive.normalized() if drive.length() > 0.2 else Vector3.ZERO
+
+	# Defending or chasing loose ball
+	var owner_side: int = -1
+	if _ball.owner_player != null and _ball.owner_player.has_method("get_team_side"):
+		owner_side = _ball.owner_player.get_team_side()
+
+	if is_chaser and owner_side != side:
+		if _ball.owner_player is Goalkeeper:
+			fp.ai_tackle_timer = 0.0
+			var backoff_z: float = -12.0 if owner_side == 0 else 12.0
+			var backoff_pt := Vector3(clampf(fp.position.x, -3.5, 3.5), 0.0, backoff_z)
+			var to_b: Vector3 = backoff_pt - fp.position
+			to_b.y = 0.0
+			if to_b.length() > 0.6:
+				fp.set_ai_state("BACKOFF_CREASE", backoff_pt)
+				return to_b.normalized() * 0.9
+			fp.set_ai_state("WAIT_OUTLET", backoff_pt)
+			return Vector3.ZERO
+
+		if _ball.owner_player is FieldPlayer:
+			var carrier: FieldPlayer = _ball.owner_player
+			var chase_pt: Vector3 = _steer_around_goals(fp.position, carrier.position.lerp(_ball.position, 0.35))
+			var d: Vector3 = chase_pt - fp.position
+			d.y = 0.0
+			var reach: float = 1.20
+			var carrier_dist: float = Vector2(carrier.position.x - fp.position.x, carrier.position.z - fp.position.z).length()
+			if fp.steal_stun_timer <= 0.0 and carrier.possession_shield_timer <= 0.0 and carrier_dist < reach - 0.05 and fp.tackle_cooldown <= 0.0:
+				fp.ai_tackle_timer += delta
+				var tackle_delay: float = 0.55 if team_diff == GameState.Difficulty.KID_EASY else (0.25 if team_diff == GameState.Difficulty.NORMAL else 0.10)
+				if fp.ai_tackle_timer >= tackle_delay:
+					fp.ai_tackle_timer = 0.0
+					fp.set_ai_state("CHASE_TACKLE", carrier.position)
+					_handle_tackle(fp)
+					return d.normalized() if d.length() > 0.12 else Vector3.ZERO
+			else:
+				fp.ai_tackle_timer = maxf(0.0, fp.ai_tackle_timer - delta * 2.0)
+			fp.set_ai_state("CHASE_BALL", chase_pt)
+			return d.normalized() if d.length() > 0.12 else Vector3.ZERO
+
+		fp.ai_tackle_timer = 0.0
+		var loose_pt: Vector3 = _steer_around_goals(fp.position, _ball.position)
+		var d_loose: Vector3 = loose_pt - fp.position
+		d_loose.y = 0.0
+		fp.set_ai_state("CHASE_BALL", loose_pt)
+		return d_loose.normalized() if d_loose.length() > 0.08 else Vector3.ZERO
+
+	# Support positioning shifted toward ball (with hysteresis to prevent state jitter)
+	fp.ai_tackle_timer = 0.0
+	var ball_shift := Vector3(_ball.position.x * 0.28, 0.0, _ball.position.z * 0.42)
+	var target: Vector3 = fp.home_anchor + ball_shift
+	target.x = clampf(target.x, -8.0, 8.0)
+	target.z = clampf(target.z, -14.8, 14.8)
+	var to_t: Vector3 = target - fp.position
+	to_t.y = 0.0
+	var hold_thresh: float = 1.10 if fp.ai_state == "SUPPORT_HOLD" else 0.55
+	if to_t.length() < hold_thresh:
+		fp.set_ai_state("SUPPORT_HOLD", target)
+		return Vector3.ZERO
+	fp.set_ai_state("SUPPORT_MOVE", target)
+	return to_t.normalized() * 0.85
+
+
+func _check_loose_ball_pickup() -> void:
+	if _ball.owner_player != null or _ball.goal_locked or (_ball.pickup_cooldown > 0.0 and _ball.last_touch_player == null):
+		return
+	if _ball.position.y > 0.55:
+		return
+
+	var all_fp: Array[FieldPlayer] = _home_players + _away_players
+	var best: FieldPlayer = null
+	var best_d: float = 999.0
+	for fp in all_fp:
+		if fp.steal_stun_timer > 0.0:
+			continue
+		if _ball.pickup_cooldown > 0.0 and fp == _ball.last_touch_player:
+			continue
+		var is_team_pass: bool = (not _ball.is_shot_in_flight and _ball.last_touch_team == fp.team_side and _ball.last_touch_player != fp)
+		var pickup_r: float = 1.05 if is_team_pass else 0.88
+		var d: float = Vector2(fp.position.x - _ball.position.x, fp.position.z - _ball.position.z).length()
+		if d < pickup_r and d < best_d:
+			best_d = d
+			best = fp
+	if best != null:
+		_ball.owner_player = best
+		_ball.last_touch_player = best
+		_ball.last_touch_team = best.team_side
+		_ball.is_shot_in_flight = false
+		best.possession_shield_timer = 0.50
+		BugReporter.log_event("ball", "pickup", {
+			"player": best.get_debug_id(),
+			"team": best.team_side,
+			"pos": [snappedf(_ball.position.x, 0.01), snappedf(_ball.position.z, 0.01)],
+		})
+		if best.team_side == 0 and not _is_ai_vs_ai():
+			_set_p1_controlled(best)
+		elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+			_set_p2_controlled(best)
+		if not best.is_human_controlled:
+			var in_own_zone: bool = (best.team_side == 0 and best.position.z < -8.0) or (best.team_side == 1 and best.position.z > 8.0)
+			_cpu_pass_delay[best.team_side] = maxf(_cpu_pass_delay[best.team_side], 0.15 if in_own_zone else 0.35)
+
+
+func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> void:
+	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
+	if _ball.owner_player == actor:
+		# Find best teammate aligned with aim_vec (forgiving cone on KID_EASY)
+		var dir: Vector3 = aim_vec if aim_vec.length() > 0.2 else actor.facing_dir
+		dir = Vector3(dir.x, 0.0, dir.z).normalized()
+		var best_mate: FieldPlayer = null
+		var best_score: float = -999.0
+		for m in mates:
+			if m == actor:
+				continue
+			var to_m: Vector3 = m.position - actor.position
+			to_m.y = 0.0
+			var dist: float = to_m.length()
+			if dist < 0.5:
+				continue
+			var align: float = dir.dot(to_m / dist)
+			var score: float = align * 2.2 - dist * 0.05
+			if score > best_score:
+				best_score = score
+				best_mate = m
+		var pass_dir: Vector3 = dir
+		var pass_spd: float = 15.0
+		if best_mate != null:
+			var raw_dist: float = actor.position.distance_to(best_mate.position)
+			var est_t: float = clampf(raw_dist / 17.0, 0.06, 0.50)
+			var target_pt: Vector3 = best_mate.position + best_mate.vel * (est_t * 0.65)
+			target_pt.x = clampf(target_pt.x, -(FloorballBall.RINK_HALF_X - 0.8), FloorballBall.RINK_HALF_X - 0.8)
+			target_pt.z = clampf(target_pt.z, -(FloorballBall.RINK_HALF_Z - 0.8), FloorballBall.RINK_HALF_Z - 0.8)
+			var lead: Vector3 = target_pt - actor.position
+			lead.y = 0.0
+			pass_dir = lead.normalized() if lead.length() > 0.05 else dir
+			pass_spd = clampf(lead.length() * 0.95 + 10.5, 12.5, 22.0)
+			if side == 0 and not _is_ai_vs_ai():
+				_set_p1_controlled(best_mate)
+			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+				_set_p2_controlled(best_mate)
+		_stats["passes"][side] += 1
+		actor.facing_dir = pass_dir
+		actor.trigger_shot_anim("shotlow")
+		_ball.release_with_velocity(pass_dir * pass_spd + Vector3(0.0, 0.15, 0.0), actor, false)
+		BugReporter.log_event("player", "pass", {
+			"from": actor.get_debug_id(),
+			"to": best_mate.get_debug_id() if best_mate != null else "open",
+			"speed": snappedf(pass_spd, 0.01),
+			"is_human": actor.is_human_controlled,
+		})
+		AudioManager.play_sfx("shot1", -3.0)
+		if randf() < 0.35:
+			AudioManager.play_commentator("pass")
+	else:
+		# Switch to teammate closest to ball
+		var next_fp: FieldPlayer = _find_closest_player(mates, _ball.position, actor)
+		if next_fp != null:
+			BugReporter.log_event("player", "switch_player", {
+				"from": actor.get_debug_id(),
+				"to": next_fp.get_debug_id(),
+				"slot": 1 if side == 0 else 2,
+			})
+			if side == 0 and not _is_ai_vs_ai():
+				_set_p1_controlled(next_fp)
+			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+				_set_p2_controlled(next_fp)
+
+
+func _handle_tackle(actor: FieldPlayer) -> void:
+	if actor.tackle_cooldown > 0.0:
+		return
+	actor.tackle_cooldown = 0.55
+	actor.trigger_shot_anim("shotlow")
+	AudioManager.play_sfx("slash", -4.0)
+
+	var hit_victim: String = ""
+	var actor_diff: GameState.Difficulty = _get_team_difficulty(actor.team_side)
+	var reach: float = 1.45 if (actor.team_side == 0 and not _is_ai_vs_ai() and actor_diff == GameState.Difficulty.KID_EASY) else 1.20
+	if _ball.owner_player != null and _ball.owner_player is FieldPlayer:
+		var carrier: FieldPlayer = _ball.owner_player
+		if carrier.team_side != actor.team_side and carrier.possession_shield_timer <= 0.0 and carrier.position.distance_to(actor.position) < reach:
+			hit_victim = carrier.get_debug_id()
+			carrier.steal_stun_timer = 0.65
+			actor.possession_shield_timer = 0.50
+			_ball.owner_player = actor
+			_ball.last_touch_player = actor
+			_ball.last_touch_team = actor.team_side
+			_stats["steals"][actor.team_side] += 1
+			if actor.team_side == 0 and not _is_ai_vs_ai():
+				_set_p1_controlled(actor)
+			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+				_set_p2_controlled(actor)
+			if not actor.is_human_controlled:
+				_cpu_shoot_delay[actor.team_side] = maxf(_cpu_shoot_delay[actor.team_side], 0.35)
+				_cpu_pass_delay[actor.team_side] = maxf(_cpu_pass_delay[actor.team_side], 0.45)
+			AudioManager.play_sfx("shot1", -2.0)
+	BugReporter.log_event("player", "tackle", {
+		"actor": actor.get_debug_id(),
+		"hit": not hit_victim.is_empty(),
+		"victim": hit_victim if not hit_victim.is_empty() else "none",
+		"is_human": actor.is_human_controlled,
+	})
+
+
+func _release_shot(shooter: FieldPlayer, charge: float, steer: Vector3) -> void:
+	if _ball.owner_player != shooter:
+		return
+	var attack_z: float = 1.0 if shooter.team_side == 0 else -1.0
+	var target_x: float = clampf(steer.x * 0.72, -0.72, 0.72)
+	var target_pt := Vector3(target_x, 0.0, attack_z * 16.53)
+	var flat_dir: Vector3 = (target_pt - shooter.position)
+	flat_dir.y = 0.0
+	if flat_dir.length() < 0.2:
+		flat_dir = Vector3(0.0, 0.0, attack_z)
+	else:
+		flat_dir = flat_dir.normalized()
+
+	# Blend slight player manual aim if human-controlled and facing away from own half
+	if shooter.is_human_controlled and steer.length() > 0.2 and flat_dir.z * attack_z > 0.0:
+		flat_dir = flat_dir.lerp(Vector3(steer.x, 0.0, steer.z).normalized(), 0.22).normalized()
+
+	var spd: float = lerpf(16.5, 26.5, charge) * (0.88 + shooter.skill * 0.22)
+	var vy: float = lerpf(0.6, 3.6, charge)
+	var kind: String = "shotlow"
+	if charge > 0.65:
+		kind = "shothigh"
+	elif charge > 0.30:
+		kind = "shotmed"
+
+	_stats["shots"][shooter.team_side] += 1
+	shooter.facing_dir = flat_dir
+	shooter.trigger_shot_anim(kind)
+	_ball.release_with_velocity(flat_dir * spd + Vector3(0.0, vy, 0.0), shooter, true)
+	BugReporter.log_event("player", "shot", {
+		"shooter": shooter.get_debug_id(),
+		"charge": snappedf(charge, 0.01),
+		"speed": snappedf(spd, 0.01),
+		"is_human": shooter.is_human_controlled,
+		"pos": [snappedf(shooter.position.x, 0.01), snappedf(shooter.position.z, 0.01)],
+	})
+	AudioManager.play_sfx("shot2" if charge > 0.3 else "shot1", -1.0)
+	if charge > 0.5 and randf() < 0.45:
+		AudioManager.play_commentator("snyggt")
+
+
+func _on_goal_scored(scoring_team: int, was_top_corner: bool) -> void:
+	if _phase != MatchPhase.PLAYING:
+		return
+	_phase = MatchPhase.GOAL_CELEBRATION
+	_phase_timer = 3.0
+
+	if scoring_team == 0:
+		_home_score += 1
+	else:
+		_away_score += 1
+
+	var scorer_txt: String = ""
+	if _ball.last_touch_player != null and _ball.last_touch_player is FieldPlayer:
+		var fp: FieldPlayer = _ball.last_touch_player
+		if fp.team_side == scoring_team:
+			fp.trigger_celebrate(3.0)
+			_last_scorer_node = fp
+			scorer_txt = "#%d %s" % [fp.jersey_number, fp.player_name]
+
+	if scorer_txt.is_empty():
+		var t: Dictionary = GameState.get_team(GameState.home_team_idx if scoring_team == 0 else GameState.away_team_idx)
+		scorer_txt = str(t.get("name", ""))
+
+	var title_txt: String = "MÅÅÅL!  KRYSSET!" if was_top_corner else "MÅÅÅL!"
+	_hud.show_banner(title_txt, scorer_txt, 1)
+	BugReporter.log_event("match", "goal_scored", {
+		"team": scoring_team,
+		"top_corner": was_top_corner,
+		"scorer": scorer_txt,
+		"score": "%d-%d" % [_home_score, _away_score],
+	})
+
+	AudioManager.play_sfx("goal", -1.0)
+	AudioManager.play_sfx("queen", -5.0)
+	if was_top_corner:
+		AudioManager.play_commentator("kryss", true)
+	else:
+		AudioManager.play_commentator("vmaal" if randf() < 0.45 else "maal", true)
+
+
+func _on_period_ended() -> void:
+	AudioManager.play_sfx("whis2", -1.0)
+	if _period < 3:
+		_period += 1
+		_clock = float(GameState.period_seconds)
+		_phase = MatchPhase.PERIOD_BREAK
+		_phase_timer = 2.6
+		_hud.show_banner("PERIODPAUS!", "NÄSTA: PERIOD %d" % _period, 2)
+		AudioManager.play_commentator("pvila", true)
+		BugReporter.log_event("match", "period_end", {
+			"next_period": _period,
+			"score": "%d-%d" % [_home_score, _away_score],
+		})
+	else:
+		if _home_score == _away_score and (GameState.tournament_active or _period >= 3):
+			# Offer Sudden Death if tied!
+			if GameState.tournament_active:
+				_sudden_death = true
+				_phase = MatchPhase.PERIOD_BREAK
+				_phase_timer = 2.6
+				_hud.show_banner("SUDDEN DEATH!", "NÄSTA MÅL VINNER!", 0)
+				BugReporter.log_event("match", "sudden_death", {"score": "%d-%d" % [_home_score, _away_score]})
+				return
+		_finish_match()
+
+
+func _finish_match() -> void:
+	_phase = MatchPhase.FULL_TIME
+	AudioManager.play_sfx("whis2", 0.0)
+	AudioManager.play_commentator("mslut", true)
+	GameState.record_match_result(_home_score, _away_score)
+	BugReporter.log_event("match", "full_time", {"score": "%d-%d" % [_home_score, _away_score]})
+
+	var hn: String = str(GameState.get_team(GameState.home_team_idx).get("name", "HEMMA"))
+	var an: String = str(GameState.get_team(GameState.away_team_idx).get("name", "BORTA"))
+	var title: String = "OAVGJORT!"
+	if _home_score > _away_score:
+		title = "%s VINNER!" % hn
+	elif _away_score > _home_score:
+		title = "%s VINNER!" % an
+	_hud.show_match_end(title, "%s  %d - %d  %s" % [hn, _home_score, _away_score, an])
+
+
+func _on_match_end_continue() -> void:
+	AudioManager.play_menu("sel1")
+	if GameState.tournament_active:
+		get_tree().change_scene_to_file("res://scenes/playoff_screen.tscn")
+	else:
+		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
+
+
+func _snap_camera() -> void:
+	var target: Vector3 = _ball.position if _ball != null else Vector3.ZERO
+	if GameState.camera_view == GameState.CameraView.WIDTH:
+		_camera.global_position = Vector3(-17.5, 9.2, clampf(target.z * 0.72, -10.5, 10.5))
+		_camera.look_at(Vector3(0.0, 0.8, clampf(target.z * 0.82, -12.0, 12.0)), Vector3.UP)
+	else:
+		_camera.global_position = Vector3(clampf(target.x * 0.45, -4.5, 4.5), 7.8, clampf(target.z - 12.5, -24.5, 4.0))
+		_camera.look_at(Vector3(target.x * 0.55, 0.8, clampf(target.z + 5.0, -10.0, 17.5)), Vector3.UP)
+
+
+func _update_camera(delta: float) -> void:
+	var focus: Vector3 = _ball.position
+	if _phase == MatchPhase.GOAL_CELEBRATION and _last_scorer_node != null and is_instance_valid(_last_scorer_node):
+		focus = _last_scorer_node.position
+
+	var desired_pos: Vector3
+	var desired_look: Vector3
+	if GameState.camera_view == GameState.CameraView.WIDTH:
+		var zoom_in: float = 5.5 if _phase == MatchPhase.GOAL_CELEBRATION else 0.0
+		desired_pos = Vector3(-17.5 + zoom_in, 9.2 - (2.8 if _phase == MatchPhase.GOAL_CELEBRATION else 0.0), clampf(focus.z * 0.72, -11.5, 11.5))
+		desired_look = Vector3(focus.x * 0.3, 0.85, clampf(focus.z * 0.85, -13.5, 13.5))
+	else:
+		desired_pos = Vector3(clampf(focus.x * 0.45, -4.5, 4.5), 7.8, clampf(focus.z - 12.5, -24.5, 4.0))
+		desired_look = Vector3(focus.x * 0.55, 0.8, clampf(focus.z + 5.0, -10.0, 17.5))
+
+	_camera.global_position = _camera.global_position.lerp(desired_pos, clampf(delta * 5.5, 0.0, 1.0))
+	_camera.look_at(desired_look, Vector3.UP)
+
+
+func get_debug_snapshot() -> Dictionary:
+	var p1_in: Vector3 = _get_move_vec("p1")
+	var p2_in: Vector3 = _get_move_vec("p2") if GameState.game_mode == GameState.GameMode.FRIENDLY_2P else Vector3.ZERO
+
+	var owner_id: String = "none"
+	if _ball != null and _ball.owner_player != null and is_instance_valid(_ball.owner_player):
+		if _ball.owner_player.has_method("get_debug_id"):
+			owner_id = _ball.owner_player.get_debug_id()
+		else:
+			owner_id = str(_ball.owner_player.name)
+
+	var ball_dict: Dictionary = {}
+	if _ball != null:
+		ball_dict = {
+			"pos": [snappedf(_ball.position.x, 0.01), snappedf(_ball.position.y, 0.01), snappedf(_ball.position.z, 0.01)],
+			"vel": [snappedf(_ball.vel.x, 0.01), snappedf(_ball.vel.y, 0.01), snappedf(_ball.vel.z, 0.01)],
+			"owner": owner_id,
+			"last_touch_team": _ball.last_touch_team,
+			"pickup_cooldown": snappedf(_ball.pickup_cooldown, 0.01),
+			"is_shot_in_flight": _ball.is_shot_in_flight,
+			"goal_locked": _ball.goal_locked,
+		}
+
+	var keepers: Dictionary = {}
+	if _home_keeper != null:
+		keepers["home"] = _home_keeper.get_debug_dict(_ball)
+	if _away_keeper != null:
+		keepers["away"] = _away_keeper.get_debug_dict(_ball)
+
+	var players_arr: Array[Dictionary] = []
+	for fp in _home_players + _away_players:
+		if fp != null and is_instance_valid(fp):
+			players_arr.append(fp.get_debug_dict())
+
+	var cam_pos := []
+	if _camera != null:
+		cam_pos = [snappedf(_camera.global_position.x, 0.01), snappedf(_camera.global_position.y, 0.01), snappedf(_camera.global_position.z, 0.01)]
+
+	return {
+		"phase": MatchPhase.keys()[clampi(int(_phase), 0, MatchPhase.size() - 1)],
+		"phase_timer": snappedf(_phase_timer, 0.01),
+		"period": _period,
+		"sudden_death": _sudden_death,
+		"clock": snappedf(_clock, 0.01),
+		"home_score": _home_score,
+		"away_score": _away_score,
+		"camera_view": "WIDTH" if GameState.camera_view == GameState.CameraView.WIDTH else "LENGTH",
+		"camera_pos": cam_pos,
+		"p1_ctrl": _home_keeper.get_debug_id() if _p1_keeper_ctrl else (_p1_ctrl.get_debug_id() if (_p1_ctrl != null and is_instance_valid(_p1_ctrl)) else "none"),
+		"p1_input": [snappedf(p1_in.x, 0.01), snappedf(p1_in.z, 0.01)],
+		"p1_charge": snappedf(_p1_charge, 0.01),
+		"p1_charging": _p1_charging,
+		"p2_ctrl": _away_keeper.get_debug_id() if _p2_keeper_ctrl else (_p2_ctrl.get_debug_id() if (_p2_ctrl != null and is_instance_valid(_p2_ctrl)) else "none"),
+		"p2_input": [snappedf(p2_in.x, 0.01), snappedf(p2_in.z, 0.01)],
+		"p2_charge": snappedf(_p2_charge, 0.01),
+		"p2_charging": _p2_charging,
+		"ball": ball_dict,
+		"keepers": keepers,
+		"players": players_arr,
+	}

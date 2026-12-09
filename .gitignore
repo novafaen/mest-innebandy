@@ -1,0 +1,20 @@
+# Original MER Innebandy (1997) files - copyrighted, never commit
+DATA/
+Floorball.exe
+Floorball.BAK
+DSETUP.DLL
+DSETUP16.DLL
+DSETUP32.DLL
+
+# Generated/extracted assets (rebuilt locally on first launch)
+godot/assets/
+
+# Godot engine cache & local bug reports
+godot/.godot/
+bug_reports/
+
+# OS & temporary files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

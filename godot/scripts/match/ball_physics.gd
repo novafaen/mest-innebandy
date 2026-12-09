@@ -1,0 +1,239 @@
+class_name FloorballBall
+extends Node3D
+
+signal goal_scored(scoring_team: int, was_top_corner: bool)
+signal shot_saved_by_keeper(keeper_team: int)
+
+const RINK_HALF_X: float = 9.65
+const RINK_HALF_Z: float = 19.65
+const CORNER_R: float = 2.4
+const BALL_R: float = 0.11
+
+const GOAL_Z: float = 16.53
+const GOAL_BACK_Z: float = 17.18
+const GOAL_HALF_W: float = 0.80
+const GOAL_H: float = 1.15
+
+var vel: Vector3 = Vector3.ZERO
+var owner_player: Node = null  # FieldPlayer or null
+var last_touch_team: int = -1
+var last_touch_player: Node = null
+var pickup_cooldown: float = 0.0
+var is_shot_in_flight: bool = false
+var goal_locked: bool = false
+
+var _ball_mesh: MeshInstance3D
+var _shadow_mesh: MeshInstance3D
+var _last_board_log_t: float = -10.0
+
+
+func _ready() -> void:
+	_ball_mesh = MeshInstance3D.new()
+	_ball_mesh.mesh = ModelLibrary.get_field_prop_mesh("ball")
+	add_child(_ball_mesh)
+
+	_shadow_mesh = MeshInstance3D.new()
+	_shadow_mesh.mesh = ModelLibrary.get_field_prop_mesh("ball_shadow")
+	_shadow_mesh.top_level = true
+	add_child(_shadow_mesh)
+
+
+func reset_center() -> void:
+	position = Vector3(0.0, 0.02, 0.0)
+	vel = Vector3.ZERO
+	owner_player = null
+	last_touch_player = null
+	pickup_cooldown = 0.25
+	is_shot_in_flight = false
+	goal_locked = false
+	_sync_shadow()
+
+
+func release_with_velocity(v: Vector3, shooter: Node, is_shot: bool) -> void:
+	owner_player = null
+	last_touch_player = shooter
+	if shooter != null and shooter.has_method("get_team_side"):
+		last_touch_team = shooter.get_team_side()
+	vel = v
+	pickup_cooldown = 0.16 if is_shot else 0.12
+	is_shot_in_flight = is_shot
+
+
+func step_physics(delta: float) -> void:
+	if pickup_cooldown > 0.0:
+		pickup_cooldown = maxf(0.0, pickup_cooldown - delta)
+
+	if owner_player != null and is_instance_valid(owner_player):
+		var stick_pos: Vector3 = owner_player.get_stick_ball_pos()
+		position = stick_pos
+		vel = owner_player.vel
+		is_shot_in_flight = false
+		_sync_shadow()
+		return
+
+	var prev_pos: Vector3 = position
+	# Gravity & drag
+	vel.y -= 9.8 * delta
+	var on_floor: bool = position.y <= 0.03
+	var drag: float = 0.48 if on_floor else 0.25
+	vel.x *= maxf(0.0, 1.0 - drag * delta)
+	vel.z *= maxf(0.0, 1.0 - drag * delta)
+	if on_floor:
+		var h_spd: float = Vector2(vel.x, vel.z).length()
+		if h_spd > 0.001:
+			var new_spd: float = maxf(0.0, h_spd - 0.65 * delta)
+			var ratio: float = new_spd / h_spd
+			vel.x *= ratio
+			vel.z *= ratio
+
+	position += vel * delta
+
+	# Spin visual
+	if vel.length() > 0.2:
+		_ball_mesh.rotate_x(vel.z * delta * 3.0)
+		_ball_mesh.rotate_z(-vel.x * delta * 3.0)
+
+	# Floor bounce
+	if position.y < 0.0:
+		position.y = 0.0
+		if absf(vel.y) > 0.7:
+			vel.y = -vel.y * 0.42
+			if absf(vel.y) > 1.4:
+				AudioManager.play_sfx("bounce", -8.0, randf_range(0.95, 1.08))
+		else:
+			vel.y = 0.0
+		is_shot_in_flight = false
+
+	# Rink boards + rounded corners
+	_collide_rink_boards()
+
+	# Goals check (both Z = +16.53 and Z = -16.53)
+	if not goal_locked:
+		_check_goal_collisions(prev_pos)
+
+	_sync_shadow()
+
+
+func _sync_shadow() -> void:
+	if _shadow_mesh != null:
+		_shadow_mesh.global_position = Vector3(position.x, 0.025, position.z)
+		var s: float = clampf(1.0 - position.y * 0.22, 0.45, 1.0)
+		_shadow_mesh.scale = Vector3(s, 1.0, s)
+
+
+func _collide_rink_boards() -> void:
+	var inner_x: float = RINK_HALF_X - CORNER_R
+	var inner_z: float = RINK_HALF_Z - CORNER_R
+	var bounced: bool = false
+
+	if absf(position.x) > inner_x and absf(position.z) > inner_z:
+		var cx: float = signf(position.x) * inner_x
+		var cz: float = signf(position.z) * inner_z
+		var dx: float = position.x - cx
+		var dz: float = position.z - cz
+		var dist: float = sqrt(dx * dx + dz * dz)
+		var max_r: float = CORNER_R - BALL_R
+		if dist > max_r and dist > 0.0001:
+			var nx: float = dx / dist
+			var nz: float = dz / dist
+			position.x = cx + nx * max_r
+			position.z = cz + nz * max_r
+			var vn: float = vel.x * nx + vel.z * nz
+			if vn > 0.0:
+				vel.x -= 1.68 * vn * nx
+				vel.z -= 1.68 * vn * nz
+				bounced = true
+	else:
+		if position.x > RINK_HALF_X - BALL_R:
+			position.x = RINK_HALF_X - BALL_R
+			if vel.x > 0.0:
+				vel.x = -vel.x * 0.68
+				bounced = true
+		elif position.x < -(RINK_HALF_X - BALL_R):
+			position.x = -(RINK_HALF_X - BALL_R)
+			if vel.x < 0.0:
+				vel.x = -vel.x * 0.68
+				bounced = true
+
+		if position.z > RINK_HALF_Z - BALL_R:
+			position.z = RINK_HALF_Z - BALL_R
+			if vel.z > 0.0:
+				vel.z = -vel.z * 0.68
+				bounced = true
+		elif position.z < -(RINK_HALF_Z - BALL_R):
+			position.z = -(RINK_HALF_Z - BALL_R)
+			if vel.z < 0.0:
+				vel.z = -vel.z * 0.68
+				bounced = true
+
+	if bounced:
+		is_shot_in_flight = false
+		if vel.length() > 6.0:
+			var now: float = Time.get_ticks_msec() / 1000.0
+			if now - _last_board_log_t > 0.25:
+				_last_board_log_t = now
+				BugReporter.log_event("ball", "board_bounce", {
+					"pos": [snappedf(position.x, 0.01), snappedf(position.z, 0.01)],
+					"spd": snappedf(vel.length(), 0.01),
+				})
+		if vel.length() > 2.2:
+			AudioManager.play_sfx("bounce", -5.0, randf_range(0.95, 1.05))
+
+
+func _check_goal_collisions(prev_pos: Vector3) -> void:
+	# Away defends Z = +16.53 (Home team 0 scores when ball enters +16.53 from Z < 16.53)
+	# Home defends Z = -16.53 (Away team 1 scores when ball enters -16.53 from Z > -16.53)
+	for defending_team in [0, 1]:
+		var sgn: float = -1.0 if defending_team == 0 else 1.0
+		var front_z: float = sgn * GOAL_Z
+		var back_z: float = sgn * GOAL_BACK_Z
+
+		# Check crossing front goal plane from front toward goal
+		var crossed_front: bool = (
+			(sgn > 0.0 and prev_pos.z <= front_z and position.z > front_z)
+			or (sgn < 0.0 and prev_pos.z >= front_z and position.z < front_z)
+		)
+		if crossed_front:
+			if absf(position.x) < GOAL_HALF_W - 0.04 and position.y < GOAL_H - 0.04:
+				var scoring_team: int = 1 if defending_team == 0 else 0
+				var top_corner: bool = position.y > 0.65 or absf(position.x) > 0.45
+				goal_locked = true
+				vel *= 0.25
+				BugReporter.log_event("ball", "goal_line_crossed", {
+					"scoring_team": scoring_team,
+					"top_corner": top_corner,
+					"pos": [snappedf(position.x, 0.01), snappedf(position.y, 0.01), snappedf(position.z, 0.01)],
+				})
+				goal_scored.emit(scoring_team, top_corner)
+				return
+			# Post or crossbar deflection
+			if absf(position.x) < GOAL_HALF_W + 0.14 and position.y < GOAL_H + 0.14:
+				vel.z = -vel.z * 0.6
+				vel.x += randf_range(-1.5, 1.5)
+				position.z = front_z - sgn * (BALL_R + 0.03)
+				BugReporter.log_event("ball", "post_hit", {
+					"defending_team": defending_team,
+					"pos": [snappedf(position.x, 0.01), snappedf(position.y, 0.01), snappedf(position.z, 0.01)],
+				})
+				AudioManager.play_sfx("bounce", -2.0, 1.25)
+				if is_shot_in_flight:
+					AudioManager.play_sfx("oooh", -4.0)
+					AudioManager.play_commentator("miss")
+				is_shot_in_flight = false
+				return
+
+		# Exterior cage collision (sides & back of net so ball can go behind the goal!)
+		var min_z: float = minf(front_z, back_z) - BALL_R
+		var max_z: float = maxf(front_z, back_z) + BALL_R
+		if position.z >= min_z and position.z <= max_z and absf(position.x) <= GOAL_HALF_W + BALL_R and position.y <= GOAL_H + BALL_R:
+			# Push out along shallowest axis (back or side)
+			var dx_side: float = (GOAL_HALF_W + BALL_R) - absf(position.x)
+			var dz_back: float = absf(position.z - (back_z + sgn * BALL_R))
+			if dz_back < dx_side:
+				position.z = back_z + sgn * (BALL_R + 0.02)
+				vel.z = -vel.z * 0.5
+			else:
+				var sx: float = 1.0 if position.x >= 0.0 else -1.0
+				position.x = sx * (GOAL_HALF_W + BALL_R + 0.02)
+				vel.x = -vel.x * 0.5
+			AudioManager.play_sfx("bounce", -6.0)
