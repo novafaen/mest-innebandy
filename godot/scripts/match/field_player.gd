@@ -6,6 +6,16 @@ var player_idx: int = 1
 var player_name: String = "PLAYER"
 var jersey_number: int = 10
 var skill: float = 0.80
+## The 6 stats from the team .BIN file, and the effective Classic stats after the
+## difficulty/human scaling of Floorball.exe 0x40C970 (set by MatchController).
+var base_stats: Array = [0.8, 0.8, 0.8, 0.8, 0.8, 0.8]
+var classic_stats: Array = []
+## Classic CPU virtual button: -1 none, 0 shoot, 1 pass, 2 tackle. The original CPU holds a
+## button for cpu_btn_hold seconds before the action fires (0x40F57F..0x40F603).
+var cpu_btn: int = -1
+var cpu_btn_hold: float = 0.0
+var cpu_btn_t: float = 0.0
+var cpu_btn_target: Node = null
 var home_anchor: Vector3 = Vector3.ZERO  # formation base position when defending
 
 var vel: Vector3 = Vector3.ZERO
@@ -42,6 +52,9 @@ func setup(p_team_side: int, p_idx: int, p_data: Dictionary, kit: Dictionary, an
 	jersey_number = int(p_data.get("number", p_idx))
 	var stats: Array = p_data.get("stats", [0.8])
 	skill = float(stats[0]) if not stats.is_empty() else 0.80
+	base_stats = []
+	for i in range(6):
+		base_stats.append(float(stats[i]) if i < stats.size() else skill)
 	home_anchor = anchor
 	facing_dir = Vector3(0.0, 0.0, 1.0 if team_side == 0 else -1.0)
 	ai_tackle_timer = 0.0
@@ -192,11 +205,19 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 	if celebrate_timer > 0.0:
 		celebrate_timer = maxf(0.0, celebrate_timer - delta)
 
-	var base_speed: float = (5.4 + skill * 1.45) * speed_mult
-	if has_ball:
-		base_speed *= 0.94
-	if sprint_timer > 0.0:
-		base_speed *= 1.24
+	var base_speed: float
+	if GameState.is_classic_mode() and not classic_stats.is_empty():
+		# Floorball.exe 0x40F524: stat5 * 10 m/s, stat5 * 8 with the ball.
+		base_speed = ClassicRules.run_speed(classic_stats, has_ball)
+		# CLASSIC-APPROX: double-tap sprint is ours; the original dash is not decoded yet.
+		if sprint_timer > 0.0:
+			base_speed *= 1.24
+	else:
+		base_speed = (5.4 + skill * 1.45) * speed_mult
+		if has_ball:
+			base_speed *= 0.94
+		if sprint_timer > 0.0:
+			base_speed *= 1.24
 
 	var target_vel: Vector3 = Vector3.ZERO
 	if move_input.length() > 0.08:

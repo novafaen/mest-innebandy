@@ -38,6 +38,8 @@ func _ready() -> void:
 
 	GameState.set_graphics_mode(original_mode, false)
 
+	await _run_classic_checks()
+
 	if _failures == 0:
 		print("VERIFICATION COMPLETE: all checks passed")
 	else:
@@ -175,3 +177,75 @@ func _run_verification(label: String, expect_original_audio: bool) -> void:
 	playoff.queue_free()
 	GameState.tournament_active = false
 	await get_tree().process_frame
+
+
+## Classic (1997) rules: formula checks against values read from Floorball.exe, ball physics
+## stepped synchronously (independent of frame timing), and a short Classic AI-vs-AI match.
+func _run_classic_checks() -> void:
+	print("=== Gameplay mode: classic ===")
+	var prev_gameplay: GameState.GameplayMode = GameState.gameplay_mode
+	var prev_game_mode: GameState.GameMode = GameState.game_mode
+	GameState.gameplay_mode = GameState.GameplayMode.CLASSIC
+
+	# Formulas (expected values computed by hand from the disassembly)
+	var st: Array = [0.75, 0.75, 0.75, 0.75, 0.75, 0.75]
+	_assert(is_equal_approx(ClassicRules.run_speed(st, false), 7.5) and is_equal_approx(ClassicRules.run_speed(st, true), 6.0),
+		"[classic] run speed stat5*10 / *8 with ball")
+	_assert(is_equal_approx(ClassicRules.shot_speed(st, 0.0), (0.28 + 0.25 * 0.75) * 19.6), "[classic] tap shot speed")
+	_assert(is_equal_approx(ClassicRules.shot_speed(st, 5.0), 19.6), "[classic] shot speed capped at 19.6")
+	_assert(is_equal_approx(ClassicRules.pass_speed(st, 0.0), (0.55 + 0.2 * 0.75) * 19.6), "[classic] tap pass speed")
+	var cpu_easy: Array = ClassicRules.effective_stats([0.8, 0.8, 0.8, 0.8, 0.8, 0.8], true, false, 0)
+	_assert(is_equal_approx(cpu_easy[3], 0.8 * 0.30) and is_equal_approx(cpu_easy[5], 0.8 * 0.70),
+		"[classic] CPU easy stat scaling (stat3 x0.30, stat5 x0.70)")
+	_assert(ClassicRules.effective_stats([0.8, 0.8, 0.8, 0.8, 0.8, 0.8], false, true, 2)[0] == ClassicRules.HUMAN_TEAM_STAT,
+		"[classic] human team vs CPU gets flat 0.75")
+	_assert(ClassicRules.floor_bounce_vy(-2.0) > 1.39 and ClassicRules.floor_bounce_vy(-0.8) == 0.0,
+		"[classic] floor bounce -0.7 then stop below 0.6")
+
+	GameState.game_mode = GameState.GameMode.AI_VS_AI
+	var match_scene: PackedScene = load("res://scenes/match.tscn")
+	var match_node: Node3D = match_scene.instantiate()
+	get_tree().root.add_child(match_node)
+	await get_tree().process_frame
+	var ball: FloorballBall = match_node._ball
+	match_node._phase = match_node.MatchPhase.GOAL_CELEBRATION  # freeze the AI while stepping by hand
+	match_node._phase_timer = 999.0
+
+	# Rolling ball must come to a full stop (linear 0.56 m/s^2 friction, 0x412693).
+	ball.owner_player = null
+	ball.position = Vector3(0.0, 0.0, 0.0)
+	ball.release_with_velocity(Vector3(0.0, 0.0, 6.0), null, false)
+	for _i in range(900):
+		ball.step_physics(1.0 / 60.0)
+	_assert(Vector2(ball.vel.x, ball.vel.z).length() == 0.0, "[classic] rolling ball stops (friction)")
+
+	# Ceiling at original y = 1.0 (0x411DE2).
+	ball.position = Vector3(0.0, 0.0, 0.0)
+	ball.release_with_velocity(Vector3(0.0, 5.0, 1.0), null, false)
+	var max_y: float = 0.0
+	for _i in range(120):
+		ball.step_physics(1.0 / 60.0)
+		max_y = maxf(max_y, ball.position.y)
+	_assert(max_y <= ClassicRules.BALL_CEILING_Y + 0.0001, "[classic] ball height capped (max %.3f)" % max_y)
+
+	# Short live AI-vs-AI match: ball speed must never exceed the 19.6 m/s cap.
+	match_node._setup_faceoff(false)
+	match_node._phase_timer = 0.05
+	var max_spd: float = 0.0
+	var moved: bool = false
+	var deadline: int = Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+		if ball.owner_player == null:
+			max_spd = maxf(max_spd, Vector2(ball.vel.x, ball.vel.z).length())
+		if ball.position.length() > 2.0:
+			moved = true
+	_assert(moved, "[classic] AI moved the ball")
+	_assert(max_spd <= ClassicRules.MAX_BALL_SPEED + 0.01, "[classic] ball speed within cap (max %.2f)" % max_spd)
+	_assert(match_node._home_keeper.classic_stats.size() == 6, "[classic] effective stats assigned")
+	await _save_shot("classic_match.png")
+	match_node.queue_free()
+	await get_tree().process_frame
+
+	GameState.gameplay_mode = prev_gameplay
+	GameState.game_mode = prev_game_mode

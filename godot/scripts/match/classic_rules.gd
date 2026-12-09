@@ -1,0 +1,270 @@
+class_name ClassicRules
+extends RefCounted
+## Gameplay formulas for Classic (1997) mode, verified against a Capstone disassembly of
+## Floorball.exe. Every formula cites the address it was read from.
+## Anything not verified is tagged "CLASSIC-APPROX" here or at the call site.
+##
+## Coordinate note: the original rests the ball at y = 0.05 (centre height). Our floor is
+## y = 0, so original_y = our_y + BALL_Y_OFFSET.
+## Angles in the original are int32 with 2^32 = 2*PI.
+
+const TICK: float = 0.025                 # 40 Hz fixed step (main loop 0x40A88A)
+const BALL_Y_OFFSET: float = 0.05         # rest height 0x40C2DE / 0x4127E3
+const BALL_CEILING_Y: float = 1.0 - BALL_Y_OFFSET  # 0x411DE2: y > 1.0 -> y = 1.0
+const MAX_BALL_SPEED: float = 19.6        # cap after shot 0x40E289, pass 0x40EC84, poke 0x40E764
+const MAX_BALL_VY: float = 5.0            # 0x40E364, 0x41283A..0x41286E
+
+# Difficulty factors per stat, D = 0 (easy) / 1 / 2 (hard). 0x40C99F..0x40CA6A.
+# stat0 and stat1 share one factor; stat2..stat5 each have their own.
+const DIFF_FACTOR: Array = [
+	[0.55, 0.55, 0.50, 0.30, 0.45, 0.70],
+	[0.70, 0.70, 0.70, 0.65, 0.70, 0.80],
+	[0.85, 0.85, 0.90, 1.00, 0.95, 0.90],
+]
+const HUMAN_TEAM_STAT: float = 0.75       # 0x40CAFB: human team (vs CPU) gets flat 0.75
+const HUMAN_VS_HUMAN_STAT: float = 0.848  # 0x40CA8D: 0.7 + 0.037 * k, k = 4 by default (0x40A378)
+
+
+## Returns the 6 effective stats for a player, as set up by 0x40C970.
+## base: the 6 stats from the team .BIN file (stat block at record +0x104).
+static func effective_stats(base: Array, is_cpu: bool, opponent_is_cpu: bool, difficulty: int) -> Array:
+	var out: Array = []
+	for i in range(6):
+		var b: float = float(base[i]) if i < base.size() else 0.8
+		if is_cpu and not opponent_is_cpu:
+			out.append(b * float(DIFF_FACTOR[clampi(difficulty, 0, 2)][i]))
+		elif is_cpu:
+			out.append(b)  # CPU vs CPU: base stats unchanged (falls through at 0x40CAE8)
+		elif opponent_is_cpu:
+			out.append(HUMAN_TEAM_STAT)
+		else:
+			out.append(HUMAN_VS_HUMAN_STAT)
+	return out
+
+
+## Run speed in m/s. 0x40F524 / 0x40F553: vel = stat5 * 8 with the ball, else stat5 * 10.
+static func run_speed(stats: Array, has_ball: bool) -> float:
+	return float(stats[5]) * (8.0 if has_ball else 10.0)
+
+
+## --- Ball physics (0x411DB0..0x4128C3) ---
+
+## Horizontal speed after one step: speed * 0.75^(dt) - 0.56 * dt, clamped >= 0.
+## 0x412693: speed = pow(0.75, arg*0.025) * speed - 0.014*arg (arg = fraction of a tick).
+static func damp_horizontal_speed(speed: float, dt: float) -> float:
+	return maxf(0.0, speed * pow(0.75, dt) - 0.56 * dt)
+
+
+## Vertical velocity after one step. 0x412816: vy = 0.995 * (vy - 0.25) per 0.025 s tick,
+## then clamped to [-5, 5]. Applied unless the ball rests exactly on the floor.
+static func step_vertical_velocity(vy: float, dt: float) -> float:
+	var ticks: float = dt / TICK
+	vy = (vy - 10.0 * dt) * pow(0.995, ticks)
+	return clampf(vy, -MAX_BALL_VY, MAX_BALL_VY)
+
+
+## Floor bounce, 0x412769..0x4127ED: vy *= -0.7, then |vy| < 0.6 -> 0.
+static func floor_bounce_vy(vy: float) -> float:
+	var nv: float = -vy * 0.7
+	return 0.0 if absf(nv) < 0.6 else nv
+
+
+## Ball hitting the boards while high goes out of play (faceoff).
+## Sides 0x411E68 and +z end 0x411F9A: y > 0.6 and y - 0.5 > rand.
+## (The -z end at 0x41203A uses "y > 0.7 always out" — an asymmetry in the original;
+## we use the probabilistic rule on all boards.) CLASSIC-APPROX for the -z end only.
+static func ball_goes_over_boards(our_y: float) -> bool:
+	var y: float = our_y + BALL_Y_OFFSET
+	return y > 0.6 and (y - 0.5) > randf()
+
+
+## --- Shot (button 0), 0x40E1DE..0x40E4D7 ---
+
+## speed = (0.28 + 0.25*stat0) * (hold + 1) * 19.6, capped at 19.6.
+static func shot_speed(stats: Array, hold: float) -> float:
+	return minf(MAX_BALL_SPEED, (0.28 + 0.25 * float(stats[0])) * (hold + 1.0) * 19.6)
+
+
+## vy = speed * (0.22 + U*0.1), capped at 5. 0x40E33F.
+static func shot_vy(speed: float) -> float:
+	return minf(MAX_BALL_VY, speed * (0.22 + randf() * 0.1))
+
+
+## Aim error in radians around the line to the goal centre. 0x40E2BA:
+## (rand - 16384) * (1.2 - stat0) * 14563.6 angle units => up to +-0.349*(1.2-stat0) rad,
+## minus a speed-dependent bias of speed * 1217394 units (~0.00178 rad per m/s).
+static func shot_aim_offset(stats: Array, speed: float) -> float:
+	var spread: float = (randf() * 2.0 - 1.0) * 0.349 * (1.2 - float(stats[0]))
+	return spread - speed * 0.001781
+
+
+## --- Pass (button 1), 0x40EAE4..0x40EF96 ---
+
+## speed = ((0.2 + 0.15*stat1) * hold + 0.55 + 0.2*stat1) * 19.6, capped. 0x40EC49.
+static func pass_speed(stats: Array, hold: float) -> float:
+	var s1: float = float(stats[1])
+	return minf(MAX_BALL_SPEED, ((0.2 + 0.15 * s1) * hold + 0.55 + 0.2 * s1) * 19.6)
+
+
+## Field player: vy = (1 - stat1) * speed * 0.16 (0x40EE9C). Keeper: released at y = 0.5
+## with vy = -0.1 * speed (0x40EE7E).
+static func pass_vy(stats: Array, speed: float, is_keeper: bool) -> float:
+	if is_keeper:
+		return -0.1 * speed
+	return minf(MAX_BALL_VY, (1.0 - float(stats[1])) * speed * 0.16)
+
+
+## Hold time above which the pass leads the receiver (0x40ECD1).
+const PASS_LEAD_HOLD: float = 0.15
+
+
+## --- Tackle (button 2), 0x40E4E6..0x40EAD4 ---
+
+const TACKLE_REACH: float = 1.5           # 0x40E5B0
+
+## Whether the tackle "connects" at all: rand * stat2 * hold > T.
+## T = 0.2, times 0.25 for a human-controlled team (0x40E524..0x40E561).
+static func tackle_connects(stats: Array, hold: float, actor_is_cpu: bool) -> bool:
+	var t: float = 0.2 if actor_is_cpu else 0.05
+	return randf() * float(stats[2]) * hold > t
+
+
+## Whether a connecting tackle wins the ball. CPU vs human branch 0x40E625: rand*1.5 < stat2.
+## Other branch 0x40E66F: rand < stat2.
+static func tackle_steals(stats: Array, actor_is_cpu: bool, victim_is_cpu: bool) -> bool:
+	if actor_is_cpu and not victim_is_cpu:
+		return randf() * 1.5 < float(stats[2])
+	return randf() < float(stats[2])
+
+
+## Failed steal: ball poked loose. speed = 4.9 + 3.92*hold (capped), heading = player
+## heading +- up to 120 deg, vy = 0.7 * speed. 0x40E72F..0x40E81D.
+static func poke_speed(hold: float) -> float:
+	return minf(MAX_BALL_SPEED, 4.9 + 3.92 * hold)
+
+
+static func poke_heading_offset() -> float:
+	return (randf() * 2.0 - 1.0) * 2.094  # (rand-16384)*87381 units = +-2.094 rad
+
+
+## Foul on a poke: rand * hold > 0.4 -> whistle, match_phase = 2 (free hit). 0x40E8A2.
+static func poke_is_foul(hold: float) -> bool:
+	return randf() * hold > 0.4
+
+
+## --- Ball reception / keeper save (0x411420..0x411B0B) ---
+
+## Reception gate, 0x411433..0x411478: while 0 < t < 0.4 after a release, the player who
+## released it cannot take it, and after a poke/deflection only keepers can.
+static func reception_blocked(flight_t: float, last_action: int, is_last_toucher: bool, is_keeper: bool) -> bool:
+	if flight_t <= 0.0 or flight_t >= 0.4:
+		return false
+	if is_last_toucher:
+		return true
+	return last_action == ACTION_POKE and not is_keeper
+
+
+## Reach to the ball: 1.3 - 0.7*y (0x4114A1). Dead ball (free hit/faceoff): 0.4 (0x411491).
+static func reception_reach(our_ball_y: float, dead_ball: bool) -> float:
+	if dead_ball:
+		return 0.4
+	return 1.3 - 0.7 * (our_ball_y + BALL_Y_OFFSET)
+
+
+## Facing window: |angle(player facing, ball)| must be below this. Keeper 0x55555555
+## (120 deg), field player 0x471C71C7 (100 deg). 0x4114AF..0x411511.
+static func reception_half_angle(is_keeper: bool) -> float:
+	return deg_to_rad(120.0) if is_keeper else deg_to_rad(100.0)
+
+
+## Keeper save roll, 0x41154C..0x4116E9. Returns true if the keeper stops the ball.
+## X = 0.8 * (0.2 + 0.8U) * (1 - 0.3*stat3) * (1 + y/3) * (1 + speed/39.2)
+## divided by min(0.5 + 1.2*t, 1) while the ball is in flight (t = time since release).
+## Save if X < 1.
+static func keeper_saves(keeper_stats: Array, our_ball_y: float, ball_speed: float, flight_t: float) -> bool:
+	var y: float = our_ball_y + BALL_Y_OFFSET
+	var x: float = 0.8 * (0.2 + 0.8 * randf()) * (1.0 - 0.3 * float(keeper_stats[3])) \
+		* (1.0 + y / 3.0) * (1.0 + ball_speed / 39.2)
+	if flight_t > 0.0:
+		x /= minf(0.5 + 1.2 * flight_t, 1.0)
+	return x < 1.0
+
+
+## Field player reception roll, 0x411606..0x4116E9.
+## K = 4 own-team pass, 1.5 opponent pass, 4 after a shot, 3 after a poke.
+## X = K * (0.3 + U) * (0.1 + 1.6*(y - 0.05)); in flight and not own team / poke,
+## divided by min(0.3 + 2t, 1). Receive if X < 1.
+static func field_player_receives(our_ball_y: float, last_action: int, same_team_as_toucher: bool, flight_t: float) -> bool:
+	var k: float
+	if last_action == ACTION_PASS:
+		k = 4.0 if same_team_as_toucher else 1.5
+	elif last_action == ACTION_SHOT:
+		k = 4.0
+	else:
+		k = 3.0
+	var x: float = k * (0.3 + randf()) * (0.1 + 1.6 * our_ball_y)
+	if flight_t > 0.0 and not same_team_as_toucher and last_action != ACTION_POKE:
+		x /= minf(0.3 + 2.0 * flight_t, 1.0)
+	return x < 1.0
+
+
+## After a successful reception roll the ball may deflect instead: U * t < 0.05
+## (0x4118CA), unless it was a pass to the receiver's own team. Deflection: speed * 0.45,
+## heading reversed +- 40 deg, vy = 0.7 * speed (0x411909..0x4119BF).
+static func reception_deflects(flight_t: float, own_team_pass: bool) -> bool:
+	if flight_t <= 0.0 or own_team_pass:
+		return false
+	return randf() * flight_t < 0.05
+
+
+static func deflect_heading_offset() -> float:
+	return PI + (randf() * 2.0 - 1.0) * 0.698
+
+
+const ACTION_SHOT: int = 0   # 0x45E2B4 = 0 after a shot (0x40E223)
+const ACTION_PASS: int = 1   # = 1 after a pass (0x40EC10)
+const ACTION_POKE: int = 2   # = 2 after a poke/deflection (0x40E775, 0x411941)
+
+
+## --- Goalkeeper positioning ---
+
+## Lateral target: |post_x| * cos(angle from goal to ball) (0x40F1D4..0x40F1F5), and the
+## keeper is clamped to |x| <= |post_x| - 0.1 (0x410729). Original post_x = 0.74.
+static func keeper_target_x(ball_pos: Vector3, goal_z: float, post_x: float) -> float:
+	var to_ball := Vector2(ball_pos.x, ball_pos.z - goal_z)
+	if to_ball.length() < 0.001:
+		return 0.0
+	var cos_a: float = to_ball.x / to_ball.length()
+	return clampf(post_x * cos_a, -(post_x - 0.1), post_x - 0.1)
+
+
+## --- CPU decision hold times (0x40F50C..0x40FC22) ---
+## The CPU "holds" a virtual button for this many seconds before the action fires.
+
+const CPU_SHOOT_DIST: float = 10.4        # rink_length * 0.26 (0x40FA02)
+const CPU_SHOOT_DIST_FLAG: float = 14.4   # rink_length * 0.36 (0x40F9D6)
+const CPU_PASS_MAX_DIST: float = 14.0     # rink_width * 0.7 (0x40F8E1)
+const CPU_PASS_MAX_ANGLE: float = 1.7524  # 0x40F8C4: 1.193e9 units ~ 100.4 deg
+const CPU_FORCE_PASS_HOLD_T: float = 6.5  # possession timer (0x40F91E)
+const CPU_FORCE_SHOT_HOLD_T: float = 7.5  # possession timer (0x40FA40)
+const CPU_FORCE_ANY_HOLD_T: float = 10.0  # possession timer (0x40FAB6)
+
+
+## Shot hold = 0.3 + 0.0583*dist_to_goal, max 0.99 (0x40FACD).
+static func cpu_shot_hold(dist_to_goal: float) -> float:
+	return minf(0.99, 0.3 + dist_to_goal / 17.142857)
+
+
+## Pass hold = 0.25 + 0.0441*dist_to_mate, max 0.99 (0x40F98C).
+static func cpu_pass_hold(dist_to_mate: float) -> float:
+	return minf(0.99, 0.25 + dist_to_mate / 22.666667)
+
+
+## Keeper outlet hold = 0.3 + 0.7*dist/rink_width, max 0.99 (0x40F16D).
+static func cpu_keeper_pass_hold(dist_to_mate: float) -> float:
+	return minf(0.99, 0.3 + 0.7 * dist_to_mate / 20.0)
+
+
+## Tackle hold = 0.25 + U*1.3*(1 - carrier_dist_to_goal/40), max 0.99 (0x40FBA5).
+static func cpu_tackle_hold(carrier_dist_to_goal: float) -> float:
+	return minf(0.99, 0.25 + randf() * 1.3 * (1.0 - carrier_dist_to_goal / 40.0))

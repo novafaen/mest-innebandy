@@ -56,17 +56,22 @@ const FORM_HOME: Array[Vector3] = [
 # - 0x40C9AD..0x40CA56: 6 per-difficulty stats (EASY / HARD(Normal) / PRO)
 # - 0x40FA08: shooting zone ~26% of rink length past center (~10.22m from center)
 # - 0x40FB61: tackle check range ~1.5m
-const CLASSIC_SPEED_SCALE: Array[float] = [0.72, 0.90, 1.08]
-const CLASSIC_TACKLE_AGGR: Array[float] = [0.30, 0.65, 1.00]
-const CLASSIC_SHOT_SCALE: Array[float] = [0.45, 0.70, 0.95]
-const CLASSIC_SHOOT_ZONE_Z: float = 10.22
-const CLASSIC_TACKLE_REACH: float = 1.45
+## Classic: seconds of button hold that fill the charge bar (charge * this = hold seconds).
+## CLASSIC-APPROX: the original has no bar; hold time is unbounded but every formula caps
+## out at ~1.1 s, so 1.2 s maps the whole useful range.
+const CLASSIC_FULL_HOLD: float = 1.2
+## Classic human tackle is a button press; the original measures how long button 2 was held.
+## CLASSIC-APPROX: a tap is treated as this hold time.
+const CLASSIC_HUMAN_TACKLE_HOLD: float = 0.5
+var _classic_stats_key: String = ""
 
 
 func _ready() -> void:
 	_clock = float(GameState.period_seconds)
 	_build_environment_and_arena()
 	_spawn_teams()
+	_refresh_classic_stats()
+	_ball.ball_out_of_play.connect(_on_ball_out_of_play)
 	_build_hud()
 	_setup_faceoff(true)
 	AudioManager.start_crowd_ambient()
@@ -158,6 +163,39 @@ func _spawn_teams() -> void:
 		_set_p1_controlled(_home_players[2])
 		if GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
 			_set_p2_controlled(_away_players[2])
+
+
+## Effective Classic stats per player, as Floorball.exe 0x40C970 sets them up. Recomputed
+## whenever the game mode or difficulty changes (both can change from the pause menu).
+func _refresh_classic_stats() -> void:
+	var home_cpu: bool = _is_ai_vs_ai()
+	var away_cpu: bool = GameState.game_mode != GameState.GameMode.FRIENDLY_2P
+	var hd: int = int(_get_team_difficulty(0))
+	var ad: int = int(_get_team_difficulty(1))
+	var key: String = "%s|%s|%d|%d" % [home_cpu, away_cpu, hd, ad]
+	if key == _classic_stats_key:
+		return
+	_classic_stats_key = key
+	_home_keeper.classic_stats = ClassicRules.effective_stats(_home_keeper.base_stats, home_cpu, away_cpu, hd)
+	_away_keeper.classic_stats = ClassicRules.effective_stats(_away_keeper.base_stats, away_cpu, home_cpu, ad)
+	for fp in _home_players:
+		fp.classic_stats = ClassicRules.effective_stats(fp.base_stats, home_cpu, away_cpu, hd)
+	for fp in _away_players:
+		fp.classic_stats = ClassicRules.effective_stats(fp.base_stats, away_cpu, home_cpu, ad)
+
+
+func _charge_full_time() -> float:
+	return CLASSIC_FULL_HOLD if GameState.is_classic_mode() else 0.65
+
+
+func _on_ball_out_of_play(pos: Vector3) -> void:
+	if _phase != MatchPhase.PLAYING:
+		return
+	BugReporter.log_event("ball", "out_of_play", {"pos": [snappedf(pos.x, 0.01), snappedf(pos.y, 0.01), snappedf(pos.z, 0.01)]})
+	AudioManager.play_sfx("whist", -2.0)
+	# CLASSIC-APPROX: the original restarts at the spot where the ball left (faceoff_ball_dx/dz,
+	# 0x4120B9); our faceoff is always at centre.
+	_setup_faceoff(false)
 
 
 func _is_ai_vs_ai() -> bool:
@@ -612,7 +650,7 @@ func _step_playing_tick(delta: float) -> void:
 					_p1_charging = false
 					_p1_charge = 0.0
 				else:
-					_p1_charge = minf(1.0, _p1_charge + delta / 0.65)
+					_p1_charge = minf(1.0, _p1_charge + delta / _charge_full_time())
 			elif _ball.owner_player != _p1_ctrl:
 				_p1_charging = false
 				_p1_charge = 0.0
@@ -622,7 +660,7 @@ func _step_playing_tick(delta: float) -> void:
 				_p1_charging = false
 				_p1_charge = 0.0
 			else:
-				_p1_charge = minf(1.0, _p1_charge + delta / 0.65)
+				_p1_charge = minf(1.0, _p1_charge + delta / _charge_full_time())
 
 		if _p2_charging:
 			if _p2_keeper_ctrl:
@@ -635,7 +673,7 @@ func _step_playing_tick(delta: float) -> void:
 					_p2_charging = false
 					_p2_charge = 0.0
 				else:
-					_p2_charge = minf(1.0, _p2_charge + delta / 0.65)
+					_p2_charge = minf(1.0, _p2_charge + delta / _charge_full_time())
 			elif _ball.owner_player != _p2_ctrl:
 				_p2_charging = false
 				_p2_charge = 0.0
@@ -645,7 +683,7 @@ func _step_playing_tick(delta: float) -> void:
 				_p2_charging = false
 				_p2_charge = 0.0
 			else:
-				_p2_charge = minf(1.0, _p2_charge + delta / 0.65)
+				_p2_charge = minf(1.0, _p2_charge + delta / _charge_full_time())
 
 	_step_all_players(delta)
 	_ball.step_physics(delta)
@@ -690,8 +728,10 @@ func _step_all_players(delta: float) -> void:
 	var home_speed_mult: float
 	var away_speed_mult: float
 	if is_classic:
-		home_speed_mult = CLASSIC_SPEED_SCALE[clampi(int(home_diff), 0, 2)] if ai_vs_ai else 1.0
-		away_speed_mult = CLASSIC_SPEED_SCALE[clampi(int(away_diff), 0, 2)]
+		# Speed comes from the effective stat5 (FieldPlayer.step_movement / ClassicRules.run_speed).
+		_refresh_classic_stats()
+		home_speed_mult = 1.0
+		away_speed_mult = 1.0
 	else:
 		if ai_vs_ai:
 			home_speed_mult = 0.78 if home_diff == GameState.Difficulty.KID_EASY else (1.06 if home_diff == GameState.Difficulty.PRO else 0.94)
@@ -842,25 +882,37 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 
 	var is_classic_ai: bool = GameState.is_classic_mode()
 
+	if fp.cpu_btn >= 0 and is_classic_ai:
+		if _classic_tick_cpu_button(fp, side, delta):
+			return Vector3.ZERO
+	elif fp.cpu_btn >= 0:
+		fp.cpu_btn = -1
+
 	# CPU owns the ball!
+	if _ball.owner_player == fp and is_classic_ai:
+		fp.ai_tackle_timer = 0.0
+		if fp.cpu_btn < 0:
+			_classic_cpu_carrier_decide(fp, side, goal_pos)
+		var c_drive_target := Vector3(clampf(-fp.position.x * 0.3, -2.5, 2.5), 0.0, attack_z * 12.5)
+		var c_steer: Vector3 = _steer_around_goals(fp.position, c_drive_target)
+		fp.set_ai_state("CARRY_DRIVE" if fp.cpu_btn < 0 else ("CARRY_SHOOT" if fp.cpu_btn == 0 else "CARRY_PASS"), c_steer)
+		var c_drive: Vector3 = c_steer - fp.position
+		c_drive.y = 0.0
+		return c_drive.normalized() if c_drive.length() > 0.2 else Vector3.ZERO
+
 	if _ball.owner_player == fp:
 		fp.ai_tackle_timer = 0.0
 		var dist_to_goal: float = fp.position.distance_to(goal_pos)
 		var in_front_of_goal: bool = (side == 0 and fp.position.z < 15.6) or (side == 1 and fp.position.z > -15.6)
-		var shoot_z: float = CLASSIC_SHOOT_ZONE_Z if is_classic_ai else 8.5
-		var shoot_dist: float = 6.5 if is_classic_ai else 7.5
+		var shoot_z: float = 8.5
+		var shoot_dist: float = 7.5
 		var in_slot: bool = in_front_of_goal and ((side == 0 and fp.position.z > shoot_z) or (side == 1 and fp.position.z < -shoot_z))
 		if in_front_of_goal and (in_slot or dist_to_goal < shoot_dist):
 			if _cpu_shoot_delay[side] <= 0.0:
 				fp.set_ai_state("CARRY_SHOOT", goal_pos)
 				var aim_corner: float = randf_range(-0.55, 0.55)
 				var pwr: float = 0.25 if team_diff == GameState.Difficulty.KID_EASY else randf_range(0.35, 0.85)
-				if is_classic_ai:
-					if team_diff != GameState.Difficulty.KID_EASY:
-						aim_corner = randf_range(-0.88, 0.88)
-					var shot_sc: float = CLASSIC_SHOT_SCALE[clampi(int(team_diff), 0, 2)]
-					pwr = clampf(shot_sc * randf_range(0.65, 1.0), 0.22, 0.95)
-				elif team_diff == GameState.Difficulty.NORMAL:
+				if team_diff == GameState.Difficulty.NORMAL:
 					aim_corner = randf_range(-0.88, 0.88)
 				elif team_diff == GameState.Difficulty.PRO:
 					var opp_gk: Goalkeeper = _away_keeper if side == 0 else _home_keeper
@@ -873,8 +925,8 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		var opps: Array[FieldPlayer] = _away_players if side == 0 else _home_players
 		var nearest_opp: FieldPlayer = _find_closest_player(opps, fp.position)
 		var in_own_zone: bool = (side == 0 and fp.position.z < -8.0) or (side == 1 and fp.position.z > 8.0)
-		var pass_press_dist: float = 2.0 if is_classic_ai else (4.5 if in_own_zone else 2.6)
-		var pass_rate: float = 2.2 if is_classic_ai else (6.0 if in_own_zone else 2.8)
+		var pass_press_dist: float = 4.5 if in_own_zone else 2.6
+		var pass_rate: float = 6.0 if in_own_zone else 2.8
 		if nearest_opp != null and nearest_opp.position.distance_to(fp.position) < pass_press_dist and _cpu_pass_delay[side] <= 0.0:
 			if randf() < pass_rate * delta:
 				var open_mate: FieldPlayer = _find_open_ai_pass_target(side, fp, opps)
@@ -886,7 +938,7 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 					_cpu_pass_delay[side] = 0.65
 					return Vector3.ZERO
 		var drive_x: float = clampf(-fp.position.x * 0.3, -2.5, 2.5)
-		if not is_classic_ai and in_own_zone and nearest_opp != null and nearest_opp.position.distance_to(fp.position) < 5.0:
+		if in_own_zone and nearest_opp != null and nearest_opp.position.distance_to(fp.position) < 5.0:
 			drive_x = clampf(fp.position.x + (3.2 if fp.position.x >= nearest_opp.position.x else -3.2), -6.5, 6.5)
 		var drive_target := Vector3(drive_x, 0.0, attack_z * 12.5)
 		var steer_target: Vector3 = _steer_around_goals(fp.position, drive_target)
@@ -918,15 +970,18 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 			var chase_pt: Vector3 = _steer_around_goals(fp.position, carrier.position.lerp(_ball.position, 0.35))
 			var d: Vector3 = chase_pt - fp.position
 			d.y = 0.0
-			var reach: float = CLASSIC_TACKLE_REACH if is_classic_ai else 1.20
+			var reach: float = ClassicRules.TACKLE_REACH if is_classic_ai else 1.20
 			var carrier_dist: float = Vector2(carrier.position.x - fp.position.x, carrier.position.z - fp.position.z).length()
+			if is_classic_ai:
+				# 0x40FB5B: within 1.5 m of the carrier and tackle button idle -> hold button 2.
+				if fp.cpu_btn < 0 and fp.steal_stun_timer <= 0.0 and carrier_dist < reach:
+					var carrier_goal := Vector3(0.0, 0.0, (1.0 if carrier.team_side == 0 else -1.0) * 16.5)
+					_classic_start_cpu_button(fp, 2, ClassicRules.cpu_tackle_hold(carrier.position.distance_to(carrier_goal)), carrier)
+				fp.set_ai_state("CHASE_BALL", chase_pt)
+				return d.normalized() if d.length() > 0.12 else Vector3.ZERO
 			if fp.steal_stun_timer <= 0.0 and carrier.possession_shield_timer <= 0.0 and carrier_dist < reach - 0.05 and fp.tackle_cooldown <= 0.0:
 				fp.ai_tackle_timer += delta
-				var tackle_delay: float
-				if is_classic_ai:
-					tackle_delay = lerpf(0.70, 0.15, CLASSIC_TACKLE_AGGR[clampi(int(team_diff), 0, 2)])
-				else:
-					tackle_delay = 0.55 if team_diff == GameState.Difficulty.KID_EASY else (0.25 if team_diff == GameState.Difficulty.NORMAL else 0.10)
+				var tackle_delay: float = 0.55 if team_diff == GameState.Difficulty.KID_EASY else (0.25 if team_diff == GameState.Difficulty.NORMAL else 0.10)
 				if fp.ai_tackle_timer >= tackle_delay:
 					fp.ai_tackle_timer = 0.0
 					fp.set_ai_state("CHASE_TACKLE", carrier.position)
@@ -962,6 +1017,9 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 
 func _check_loose_ball_pickup() -> void:
 	if _ball.owner_player != null or _ball.goal_locked or (_ball.pickup_cooldown > 0.0 and _ball.last_touch_player == null):
+		return
+	if GameState.is_classic_mode():
+		_classic_check_reception()
 		return
 	if _ball.position.y > 0.55:
 		return
@@ -1004,7 +1062,7 @@ func _check_loose_ball_pickup() -> void:
 				_cpu_pass_delay[best.team_side] = maxf(_cpu_pass_delay[best.team_side], 0.15 if in_own_zone else 0.35)
 
 
-func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> void:
+func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hold: float = 0.0) -> void:
 	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
 	if _ball.owner_player == actor:
 		# Find best teammate aligned with aim_vec (forgiving cone on KID_EASY)
@@ -1029,10 +1087,14 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> 
 		var pass_spd: float = 15.0
 		if best_mate != null:
 			if GameState.is_classic_mode():
-				var c_lead: Vector3 = best_mate.position + best_mate.vel * 0.15 - actor.position
-				c_lead.y = 0.0
-				pass_dir = c_lead.normalized() if c_lead.length() > 0.05 else dir
-				pass_spd = clampf(c_lead.length() * 1.15 + 8.5, 11.0, 18.0)
+				# 0x40ECD1: hold > 0.15 s leads the receiver, else straight at him.
+				# CLASSIC-APPROX: lead amount (original 0x40ED1E uses min(0.1*dist, 1.7) and the
+				# receiver's heading) approximated with his velocity.
+				var c_aim: Vector3 = best_mate.position - actor.position
+				if hold > ClassicRules.PASS_LEAD_HOLD:
+					c_aim += best_mate.vel * minf(0.1 * c_aim.length(), 1.7) * 0.2
+				c_aim.y = 0.0
+				pass_dir = c_aim.normalized() if c_aim.length() > 0.05 else dir
 			else:
 				var raw_dist: float = actor.position.distance_to(best_mate.position)
 				var est_t: float = clampf(raw_dist / 17.0, 0.06, 0.50)
@@ -1050,7 +1112,11 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> 
 		_stats["passes"][side] += 1
 		actor.facing_dir = pass_dir
 		actor.trigger_shot_anim("shotlow")
-		_ball.release_with_velocity(pass_dir * pass_spd + Vector3(0.0, 0.15, 0.0), actor, false)
+		var pass_vy: float = 0.15
+		if GameState.is_classic_mode() and not actor.classic_stats.is_empty():
+			pass_spd = ClassicRules.pass_speed(actor.classic_stats, hold)  # 0x40EC49
+			pass_vy = ClassicRules.pass_vy(actor.classic_stats, pass_spd, false)
+		_ball.release_with_velocity(pass_dir * pass_spd + Vector3(0.0, pass_vy, 0.0), actor, false)
 		BugReporter.log_event("player", "pass", {
 			"from": actor.get_debug_id(),
 			"to": best_mate.get_debug_id() if best_mate != null else "open",
@@ -1075,7 +1141,10 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> 
 				_set_p2_controlled(next_fp)
 
 
-func _handle_tackle(actor: FieldPlayer) -> void:
+func _handle_tackle(actor: FieldPlayer, hold: float = -1.0) -> void:
+	if GameState.is_classic_mode() and not actor.classic_stats.is_empty():
+		_classic_tackle(actor, hold if hold >= 0.0 else CLASSIC_HUMAN_TACKLE_HOLD)
+		return
 	if actor.tackle_cooldown > 0.0:
 		return
 	actor.tackle_cooldown = 0.55
@@ -1085,9 +1154,7 @@ func _handle_tackle(actor: FieldPlayer) -> void:
 	var hit_victim: String = ""
 	var actor_diff: GameState.Difficulty = _get_team_difficulty(actor.team_side)
 	var reach: float = 1.20
-	if GameState.is_classic_mode() and not actor.is_human_controlled:
-		reach = CLASSIC_TACKLE_REACH
-	elif actor.team_side == 0 and not _is_ai_vs_ai() and actor_diff == GameState.Difficulty.KID_EASY:
+	if actor.team_side == 0 and not _is_ai_vs_ai() and actor_diff == GameState.Difficulty.KID_EASY:
 		reach = 1.45
 	if _ball.owner_player != null and _ball.owner_player is FieldPlayer:
 		var carrier: FieldPlayer = _ball.owner_player
@@ -1115,8 +1182,11 @@ func _handle_tackle(actor: FieldPlayer) -> void:
 	})
 
 
-func _release_shot(shooter: FieldPlayer, charge: float, steer: Vector3) -> void:
+func _release_shot(shooter: FieldPlayer, charge: float, steer: Vector3, hold_override: float = -1.0) -> void:
 	if _ball.owner_player != shooter:
+		return
+	if GameState.is_classic_mode() and not shooter.classic_stats.is_empty():
+		_classic_release_shot(shooter, hold_override if hold_override >= 0.0 else charge * CLASSIC_FULL_HOLD)
 		return
 	var attack_z: float = 1.0 if shooter.team_side == 0 else -1.0
 	var target_x: float = clampf(steer.x * 0.72, -0.72, 0.72)
@@ -1154,6 +1224,231 @@ func _release_shot(shooter: FieldPlayer, charge: float, steer: Vector3) -> void:
 	AudioManager.play_sfx("shot2" if charge > 0.3 else "shot1", -1.0)
 	if charge > 0.5 and randf() < 0.45:
 		AudioManager.play_commentator("snyggt")
+
+
+# ---------------------------------------------------------------------------
+# Classic (1997) rules — formulas live in ClassicRules with Floorball.exe addresses.
+# ---------------------------------------------------------------------------
+
+func _classic_start_cpu_button(fp: FieldPlayer, btn: int, hold: float, target: Node = null) -> void:
+	fp.cpu_btn = btn
+	fp.cpu_btn_hold = hold
+	fp.cpu_btn_t = 0.0
+	fp.cpu_btn_target = target
+
+
+## Advances the CPU's held button (0x40F57F..0x40F603). Returns true when an action fired.
+func _classic_tick_cpu_button(fp: FieldPlayer, side: int, delta: float) -> bool:
+	var btn: int = fp.cpu_btn
+	var owns: bool = _ball.owner_player == fp
+	# Shoot/pass need the ball; tackle needs an opponent carrier. Otherwise the press lapses.
+	if (btn <= 1 and not owns) or (btn == 2 and (owns or _ball.owner_player == null)):
+		fp.cpu_btn = -1
+		return false
+	fp.cpu_btn_t += delta
+	if fp.cpu_btn_t < fp.cpu_btn_hold:
+		return false
+	var hold: float = fp.cpu_btn_hold
+	var target: Node = fp.cpu_btn_target
+	fp.cpu_btn = -1
+	fp.cpu_btn_target = null
+	match btn:
+		0:
+			_release_shot(fp, 0.0, Vector3.ZERO, hold)
+		1:
+			var aim := Vector3.ZERO
+			if target is Node3D:
+				aim = (target as Node3D).position - fp.position
+				aim.y = 0.0
+			_handle_pass_or_switch(side, fp, aim.normalized() if aim.length() > 0.01 else fp.facing_dir, hold)
+		2:
+			_handle_tackle(fp, hold)
+	return true
+
+
+## CPU carrier decision, 0x40F855..0x40FB1A: pass to an open teammate within 14 m and
+## ~100 deg of the facing, otherwise shoot when within 10.4 m of the goal.
+func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3) -> void:
+	var opps: Array[FieldPlayer] = _away_players if side == 0 else _home_players
+	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
+	var d_goal: float = fp.position.distance_to(goal_pos)
+	var in_front: bool = (side == 0 and fp.position.z < FloorballBall.GOAL_Z) or (side == 1 and fp.position.z > -FloorballBall.GOAL_Z)
+	# CLASSIC-APPROX: the original rates lanes with a 32-sector openness table (0x45E070) and
+	# skips passing when the goal direction is open or after 4 s of possession; we pass only
+	# when the lane to goal is blocked and the lane to the mate is open.
+	var goal_lane_open: bool = _lane_clearance(fp.position, goal_pos, opps) >= 1.2
+	if not goal_lane_open or not in_front or d_goal >= ClassicRules.CPU_SHOOT_DIST:
+		var best: FieldPlayer = null
+		var best_ang: float = ClassicRules.CPU_PASS_MAX_ANGLE
+		var face := Vector2(fp.facing_dir.x, fp.facing_dir.z)
+		for m in mates:
+			if m == fp:
+				continue
+			var to_m := Vector2(m.position.x - fp.position.x, m.position.z - fp.position.z)
+			var dist: float = to_m.length()
+			if dist < 1.0 or dist >= ClassicRules.CPU_PASS_MAX_DIST:
+				continue
+			var ang: float = absf(face.angle_to(to_m))
+			if ang < best_ang and _lane_clearance(fp.position, m.position, opps) >= 1.2:
+				best_ang = ang
+				best = m
+		var forward_gain: float = 0.0
+		if best != null:
+			forward_gain = (best.position.z - fp.position.z) * (1.0 if side == 0 else -1.0)
+		if best != null and (not goal_lane_open or forward_gain > 0.0):
+			_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(fp.position.distance_to(best.position)), best)
+			return
+	if in_front and d_goal < ClassicRules.CPU_SHOOT_DIST:
+		_classic_start_cpu_button(fp, 0, ClassicRules.cpu_shot_hold(d_goal))
+
+
+func _lane_clearance(from_pos: Vector3, to_pos: Vector3, opps: Array[FieldPlayer]) -> float:
+	var a := Vector2(from_pos.x, from_pos.z)
+	var ab := Vector2(to_pos.x, to_pos.z) - a
+	var len_sq: float = ab.length_squared()
+	if len_sq < 0.001:
+		return 999.0
+	var best: float = 999.0
+	for o in opps:
+		var p := Vector2(o.position.x, o.position.z)
+		var t: float = (p - a).dot(ab) / len_sq
+		if t <= 0.05 or t >= 0.95:
+			continue
+		best = minf(best, p.distance_to(a + ab * t))
+	return best
+
+
+## Shot, 0x40E1DE..0x40E4D7: aimed at the goal centre with a stat0-dependent error; the
+## player's stick direction does not steer it.
+func _classic_release_shot(shooter: FieldPlayer, hold: float) -> void:
+	var attack_z: float = 1.0 if shooter.team_side == 0 else -1.0
+	var to_goal := Vector3(-shooter.position.x, 0.0, attack_z * FloorballBall.GOAL_Z - shooter.position.z)
+	var spd: float = ClassicRules.shot_speed(shooter.classic_stats, hold)
+	var heading: float = atan2(to_goal.x, to_goal.z) + ClassicRules.shot_aim_offset(shooter.classic_stats, spd) * attack_z
+	var flat_dir := Vector3(sin(heading), 0.0, cos(heading))
+	var vy: float = ClassicRules.shot_vy(spd)
+	var charge: float = clampf(hold / CLASSIC_FULL_HOLD, 0.0, 1.0)
+	var kind: String = "shothigh" if charge > 0.65 else ("shotmed" if charge > 0.30 else "shotlow")
+	_stats["shots"][shooter.team_side] += 1
+	shooter.facing_dir = flat_dir
+	shooter.trigger_shot_anim(kind)
+	_ball.release_with_velocity(flat_dir * spd + Vector3(0.0, vy, 0.0), shooter, true)
+	BugReporter.log_event("player", "shot", {
+		"shooter": shooter.get_debug_id(),
+		"hold": snappedf(hold, 0.01),
+		"speed": snappedf(spd, 0.01),
+		"is_human": shooter.is_human_controlled,
+		"pos": [snappedf(shooter.position.x, 0.01), snappedf(shooter.position.z, 0.01)],
+	})
+	AudioManager.play_sfx("shot2" if spd > 14.0 else "shot1", -1.0)
+	if charge > 0.5 and randf() < 0.45:
+		AudioManager.play_commentator("snyggt")
+
+
+## Tackle, 0x40E4E6..0x40EAD4.
+func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
+	if actor.tackle_cooldown > 0.0:
+		return
+	# CLASSIC-APPROX: our animation lock; the original has no explicit cooldown beyond the
+	# button hold itself.
+	actor.tackle_cooldown = 0.35
+	actor.trigger_shot_anim("shotlow")
+	AudioManager.play_sfx("slash", -4.0)
+	var outcome: String = "miss"
+	var carrier: FieldPlayer = _ball.owner_player as FieldPlayer
+	if carrier != null and carrier.team_side != actor.team_side \
+			and Vector2(carrier.position.x - actor.position.x, carrier.position.z - actor.position.z).length() < ClassicRules.TACKLE_REACH:
+		var actor_cpu: bool = not actor.is_human_controlled
+		if ClassicRules.tackle_connects(actor.classic_stats, hold, actor_cpu):
+			if ClassicRules.tackle_steals(actor.classic_stats, actor_cpu, not carrier.is_human_controlled):
+				outcome = "steal"
+				carrier.steal_stun_timer = 0.65
+				_ball.owner_player = actor
+				_ball.last_touch_player = actor
+				_ball.last_touch_team = actor.team_side
+				_stats["steals"][actor.team_side] += 1
+				if actor.team_side == 0 and not _is_ai_vs_ai():
+					_set_p1_controlled(actor)
+				elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+					_set_p2_controlled(actor)
+				AudioManager.play_sfx("shot1", -2.0)
+			else:
+				# Failed steal: ball poked loose (0x40E72F).
+				outcome = "poke"
+				var heading: float = atan2(actor.facing_dir.x, actor.facing_dir.z) + ClassicRules.poke_heading_offset()
+				var spd: float = ClassicRules.poke_speed(hold)
+				_ball.release_with_velocity(Vector3(sin(heading) * spd, minf(ClassicRules.MAX_BALL_VY, spd * 0.7), cos(heading) * spd), actor, false, ClassicRules.ACTION_POKE)
+				AudioManager.play_sfx("shot1", -4.0)
+				if ClassicRules.poke_is_foul(hold):
+					# 0x40E8CC: foul -> free hit. CLASSIC-APPROX: the original freezes play
+					# (match_phase = 2) for a free hit at the spot; we hand the ball back.
+					outcome = "foul"
+					AudioManager.play_sfx("whist", -2.0)
+					_ball.owner_player = carrier
+					_ball.last_touch_player = carrier
+					_ball.last_touch_team = carrier.team_side
+					carrier.possession_shield_timer = 1.0
+					_hud.show_banner("FRISLAG!", "", 1)
+	BugReporter.log_event("player", "tackle", {
+		"actor": actor.get_debug_id(),
+		"hit": outcome != "miss",
+		"outcome": outcome,
+		"hold": snappedf(hold, 0.01),
+		"is_human": actor.is_human_controlled,
+	})
+
+
+## Ball reception for field players, 0x411420..0x411B0B (keepers roll in Goalkeeper).
+func _classic_check_reception() -> void:
+	var candidates: Array = []
+	for fp in _home_players + _away_players:
+		if fp.steal_stun_timer > 0.0:
+			continue
+		if _ball.pickup_cooldown > 0.0 and fp == _ball.last_touch_player:
+			continue
+		if not _ball.can_roll_reception(fp):
+			continue
+		if ClassicRules.reception_blocked(_ball.flight_time, _ball.last_action, fp == _ball.last_touch_player, false):
+			continue
+		var to_ball := Vector2(_ball.position.x - fp.position.x, _ball.position.z - fp.position.z)
+		var d: float = to_ball.length()
+		if d >= ClassicRules.reception_reach(_ball.position.y, false):
+			continue
+		var face := Vector2(fp.facing_dir.x, fp.facing_dir.z)
+		if d > 0.001 and absf(face.angle_to(to_ball)) >= ClassicRules.reception_half_angle(false):
+			continue
+		candidates.append([d, fp])
+	candidates.sort_custom(func(a, b): return a[0] < b[0])
+	for c in candidates:
+		var fp: FieldPlayer = c[1]
+		_ball.mark_reception_rolled(fp)
+		var same_team: bool = _ball.last_touch_team == fp.team_side
+		if not ClassicRules.field_player_receives(_ball.position.y, _ball.last_action, same_team, _ball.flight_time):
+			continue
+		var own_pass: bool = same_team and _ball.last_action == ClassicRules.ACTION_PASS
+		if ClassicRules.reception_deflects(_ball.flight_time, own_pass):
+			var spd: float = Vector2(_ball.vel.x, _ball.vel.z).length() * 0.45
+			var heading: float = atan2(_ball.vel.x, _ball.vel.z) + ClassicRules.deflect_heading_offset()
+			_ball.release_with_velocity(Vector3(sin(heading) * spd, minf(ClassicRules.MAX_BALL_VY, spd * 0.7), cos(heading) * spd), fp, false, ClassicRules.ACTION_POKE)
+			BugReporter.log_event("ball", "deflect", {"player": fp.get_debug_id()})
+			return
+		_ball.owner_player = fp
+		_ball.last_touch_player = fp
+		_ball.last_touch_team = fp.team_side
+		_ball.is_shot_in_flight = false
+		_ball.vel = Vector3.ZERO
+		fp.possession_shield_timer = 0.0
+		fp.cpu_btn = -1
+		BugReporter.log_event("ball", "pickup", {
+			"player": fp.get_debug_id(),
+			"team": fp.team_side,
+			"pos": [snappedf(_ball.position.x, 0.01), snappedf(_ball.position.z, 0.01)],
+		})
+		if fp.team_side == 0 and not _is_ai_vs_ai():
+			_set_p1_controlled(fp)
+		elif fp.team_side == 1 and GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+			_set_p2_controlled(fp)
+		return
 
 
 func _on_goal_scored(scoring_team: int, was_top_corner: bool) -> void:

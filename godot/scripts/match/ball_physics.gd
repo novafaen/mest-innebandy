@@ -3,6 +3,7 @@ extends Node3D
 
 signal goal_scored(scoring_team: int, was_top_corner: bool)
 signal shot_saved_by_keeper(keeper_team: int)
+signal ball_out_of_play(pos: Vector3)
 
 const RINK_HALF_X: float = 9.65
 const RINK_HALF_Z: float = 19.65
@@ -21,6 +22,12 @@ var last_touch_player: Node = null
 var pickup_cooldown: float = 0.0
 var is_shot_in_flight: bool = false
 var goal_locked: bool = false
+## Seconds since the ball was last released (0 = not in flight). Original 0x462FC0.
+var flight_time: float = 0.0
+## Last release type: ClassicRules.ACTION_SHOT / _PASS / _POKE. Original 0x45E2B4.
+var last_action: int = 0
+## Players that already rolled for reception during the current flight (Classic).
+var reception_rolled: Dictionary = {}
 
 var _ball_mesh: MeshInstance3D
 var _shadow_mesh: MeshInstance3D
@@ -46,10 +53,31 @@ func reset_center() -> void:
 	pickup_cooldown = 0.25
 	is_shot_in_flight = false
 	goal_locked = false
+	flight_time = 0.0
+	reception_rolled.clear()
 	_sync_shadow()
 
 
-func release_with_velocity(v: Vector3, shooter: Node, is_shot: bool) -> void:
+## Classic reception rolls: each player rolls at most once per REROLL_DELAY of flight.
+## CLASSIC-APPROX: the original re-arms through a per-player timer (0x451908) whose reset
+## point is not decoded yet.
+const REROLL_DELAY: float = 0.25
+
+
+func can_roll_reception(node: Node) -> bool:
+	if not reception_rolled.has(node):
+		return true
+	return flight_time - float(reception_rolled[node]) >= REROLL_DELAY
+
+
+func mark_reception_rolled(node: Node) -> void:
+	reception_rolled[node] = flight_time
+
+
+func release_with_velocity(v: Vector3, shooter: Node, is_shot: bool, action: int = -1) -> void:
+	flight_time = 0.01  # 0x40E237: set to 0.01 on release, counts up while free
+	last_action = action if action >= 0 else (ClassicRules.ACTION_SHOT if is_shot else ClassicRules.ACTION_PASS)
+	reception_rolled.clear()
 	owner_player = null
 	last_touch_player = shooter
 	if shooter != null and shooter.has_method("get_team_side"):
@@ -68,25 +96,24 @@ func step_physics(delta: float) -> void:
 		position = stick_pos
 		vel = owner_player.vel
 		is_shot_in_flight = false
+		flight_time = 0.0
 		_sync_shadow()
 		return
 
 	var prev_pos: Vector3 = position
+	if flight_time > 0.0:
+		flight_time += delta
 	var is_classic: bool = GameState.is_classic_mode()
 	if is_classic:
-		# Classic 1997 (Floorball.exe 0x411DB0..0x4128C3): g=10, vy clamped [-5,5], floor damping 0.75^t
-		if position.y > 0.05:
-			vel.y = clampf(vel.y - 10.0 * delta, -5.0, 5.0)
-		else:
-			vel.y -= 10.0 * delta
-		if position.y <= 0.15:
-			var floor_damp: float = pow(0.75, delta)
-			vel.x *= floor_damp
-			vel.z *= floor_damp
-		if Vector2(vel.x, vel.z).length() > 9.8:
-			var air_d: float = maxf(0.0, 1.0 - 0.56 * delta)
-			vel.x *= air_d
-			vel.z *= air_d
+		# Classic 1997, verified in Floorball.exe (see ClassicRules for addresses):
+		# horizontal speed damped always (0x412693), vertical g=10 + 0.5%/tick drag, clamp +-5.
+		var h_spd: float = Vector2(vel.x, vel.z).length()
+		if h_spd > 0.0:
+			var ratio: float = ClassicRules.damp_horizontal_speed(h_spd, delta) / h_spd
+			vel.x *= ratio
+			vel.z *= ratio
+		if position.y > 0.0 or vel.y != 0.0:
+			vel.y = ClassicRules.step_vertical_velocity(vel.y, delta)
 	else:
 		# Enhanced gravity & drag
 		vel.y -= 9.8 * delta
@@ -103,6 +130,8 @@ func step_physics(delta: float) -> void:
 				vel.z *= ratio
 
 	position += vel * delta
+	if is_classic and position.y > ClassicRules.BALL_CEILING_Y:
+		position.y = ClassicRules.BALL_CEILING_Y  # 0x411DE2
 
 	# Spin visual
 	if vel.length() > 0.2:
@@ -113,12 +142,9 @@ func step_physics(delta: float) -> void:
 	if position.y < 0.0:
 		position.y = 0.0
 		if is_classic:
-			if absf(vel.y) >= 0.6:
-				vel.y = -vel.y * 0.70
-				if absf(vel.y) > 1.4:
-					AudioManager.play_sfx("bounce", -8.0, randf_range(0.95, 1.08))
-			else:
-				vel.y = 0.0
+			vel.y = ClassicRules.floor_bounce_vy(vel.y)  # 0x412769
+			if absf(vel.y) > 1.4:
+				AudioManager.play_sfx("bounce", -8.0, randf_range(0.95, 1.08))
 		else:
 			if absf(vel.y) > 0.7:
 				vel.y = -vel.y * 0.42
@@ -193,6 +219,10 @@ func _collide_rink_boards() -> void:
 
 	if bounced:
 		is_shot_in_flight = false
+		# CLASSIC-APPROX: board geometry is ours (rounded corners, 19.3 x 39.3) — the original
+		# is a plain 20 x 40 rectangle. Restitution 0.7 and out-of-play rule are verified.
+		if GameState.is_classic_mode() and owner_player == null and ClassicRules.ball_goes_over_boards(position.y):
+			ball_out_of_play.emit(position)
 		if vel.length() > 6.0:
 			var now: float = Time.get_ticks_msec() / 1000.0
 			if now - _last_board_log_t > 0.25:
@@ -231,8 +261,9 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 				})
 				goal_scored.emit(scoring_team, top_corner)
 				return
-			# Post or crossbar deflection
-			if absf(position.x) < GOAL_HALF_W + 0.14 and position.y < GOAL_H + 0.14:
+			# Post or crossbar deflection (Enhanced only — the original has no post/crossbar
+			# rebound: the ball either enters between the posts or misses, 0x412138..0x41228E)
+			if not GameState.is_classic_mode() and absf(position.x) < GOAL_HALF_W + 0.14 and position.y < GOAL_H + 0.14:
 				vel.z = -vel.z * 0.6
 				vel.x += randf_range(-1.5, 1.5)
 				position.z = front_z - sgn * (BALL_R + 0.03)

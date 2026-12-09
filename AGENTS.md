@@ -15,7 +15,9 @@ Spelet har två oberoende inställningsaxlar i `GameState` (`godot/scripts/autol
 | `graphics_mode` | `MEST_INNEBANDY` (standard) / `MER_INNEBANDY` | Mest = fristående, procedurell/egen grafik, kräver inga originalfiler. Mer = använder extraherade originalresurser. Kolla med `is_mest_graphics()` / `is_mer_graphics()`. |
 
 **Grundregler för lägena:**
-- Ändra aldrig Classic-beteende utan stöd i `decomp/` (adress/konstant). Moderniseringar läggs bakom Enhanced.
+- **Sanningen är `Floorball.exe`, inte anteckningarna i `decomp/`.** Classic-beteende ska verifieras mot riktig disassembly (`decomp/tools/dis.py`, kräver `pip install capstone`) med adress i en kodkommentar. Anteckningar i `decomp/` är bara pålitliga där de uttryckligen är märkta **VERIFIERAD**. Allt annat (särskilt äldre text i `pseudo_c_core.md`) är hypoteser.
+- Om originalets beteende inte är lokaliserat än (t.ex. målvakten), ska koden märkas `# CLASSIC-APPROX: ej verifierad mot exe` i stället för att låtsas vara trogen.
+- Moderniseringar läggs bakom Enhanced.
 - Allt måste fungera i Mest-läget **utan** `DATA/` och utan `user://assets/`. Saknade resurser ska falla tillbaka (procedurellt eller `ThemeDB.fallback_font`), aldrig returnera `null` som kraschar UI.
 
 ## Upphovsrätt — viktigast av allt
@@ -39,7 +41,7 @@ godot/
   tests/verify_game.tscn skärmdumpsbaserad verifiering (kräver originalresurser)
   resources/             eget, committat material för Mest-läget
 tools/extract_assets.py  valfri Python-extraktor (spelet extraherar själv vid första start)
-decomp/                  LOKAL referens för Floorball.exe (ignorerad av git) — börja i README_DECOMP.md
+decomp/                  LOKAL RE-referens (ignorerad av git) — README_DECOMP.md; bara VERIFIERAD-märkt är sant
 ```
 
 ## Köra och verifiera

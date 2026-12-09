@@ -9,6 +9,8 @@ var team_side: int = 0  # 0 defends Z = -16.25 (faces +Z), 1 defends Z = +16.25 
 var player_name: String = "GOALKEEPER"
 var jersey_number: int = 1
 var skill: float = 0.80
+var base_stats: Array = [0.8, 0.8, 0.8, 0.8, 0.8, 0.8]
+var classic_stats: Array = []
 var vel: Vector3 = Vector3.ZERO
 
 var is_human_controlled: bool = false
@@ -35,6 +37,9 @@ func setup(p_team_side: int, p_data: Dictionary, kit: Dictionary) -> void:
 	jersey_number = int(p_data.get("number", 1))
 	var stats: Array = p_data.get("stats", [0.8])
 	skill = float(stats[0]) if not stats.is_empty() else 0.80
+	base_stats = []
+	for i in range(6):
+		base_stats.append(float(stats[i]) if i < stats.size() else skill)
 
 	_crease_z = -16.12 if team_side == 0 else 16.12
 	position = Vector3(0.0, 0.0, _crease_z)
@@ -165,6 +170,10 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 			throw_outlet(ball, teammates, opponents, aim_vec, false, 0.5)
 		return
 
+	if GameState.is_classic_mode() and not classic_stats.is_empty():
+		_step_classic_track_and_save(delta, ball, is_cpu_easy)
+		return
+
 	# Track ball laterally across goal mouth
 	var is_classic: bool = GameState.is_classic_mode()
 	var react_speed: float = (3.1 if is_cpu_easy else (4.2 + skill * 1.1)) if is_classic else (2.4 if is_cpu_easy else (3.9 + skill * 1.0))
@@ -220,6 +229,55 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 			AudioManager.play_sfx("oooh", -5.0)
 			AudioManager.play_commentator("raddn", true)
 			shot_saved.emit(self)
+
+
+## Classic (1997) keeper: positioning 0x40F1B6 / 0x410729, save roll 0x41154C.
+func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy: bool) -> void:
+	var goal_z: float = -FloorballBall.GOAL_Z if team_side == 0 else FloorballBall.GOAL_Z
+	var target_x: float = ClassicRules.keeper_target_x(ball.position, goal_z, FloorballBall.GOAL_HALF_W)
+	ai_target_x = target_x
+	# CLASSIC-APPROX: the lateral shuffle speed is not decoded yet; reuse our reaction speed.
+	var react_speed: float = 3.1 if is_cpu_easy else (4.2 + skill * 1.1)
+	position.x = move_toward(position.x, target_x, react_speed * delta)
+	set_ai_state("TRACK")
+
+	if ball.owner_player != null or ball.goal_locked or not ball.can_roll_reception(self):
+		return
+	if ClassicRules.reception_blocked(ball.flight_time, ball.last_action, ball.last_touch_player == self, true):
+		return
+	var to_ball := Vector2(ball.position.x - position.x, ball.position.z - position.z)
+	var dist: float = to_ball.length()
+	if dist >= ClassicRules.reception_reach(ball.position.y, false):
+		return
+	var fwd := Vector2(0.0, 1.0 if team_side == 0 else -1.0)
+	if dist > 0.001 and absf(fwd.angle_to(to_ball)) >= ClassicRules.reception_half_angle(true):
+		return
+	ball.mark_reception_rolled(self)
+	var spd: float = Vector2(ball.vel.x, ball.vel.z).length()
+	if not ClassicRules.keeper_saves(classic_stats, ball.position.y, spd, ball.flight_time):
+		return
+	_set_pose(2)
+	_save_pose_timer = 0.55
+	var own_pass: bool = ball.last_touch_team == team_side and ball.last_action == ClassicRules.ACTION_PASS
+	if ClassicRules.reception_deflects(ball.flight_time, own_pass):
+		set_ai_state("SAVE_REBOUND")
+		var heading: float = atan2(ball.vel.x, ball.vel.z) + ClassicRules.deflect_heading_offset()
+		var nspd: float = spd * 0.45
+		ball.release_with_velocity(Vector3(sin(heading) * nspd, minf(ClassicRules.MAX_BALL_VY, nspd * 0.7), cos(heading) * nspd), self, false, ClassicRules.ACTION_POKE)
+		BugReporter.log_event("keeper", "save", {"keeper": get_debug_id(), "kind": "rebound", "ball_spd": _r2(spd)})
+	else:
+		set_ai_state("SAVE_CATCH")
+		ball.owner_player = self
+		ball.last_touch_team = team_side
+		ball.is_shot_in_flight = false
+		# CLASSIC-APPROX: how long the original keeper holds before the outlet is not decoded.
+		_hold_timer = 0.75
+		BugReporter.log_event("keeper", "save", {"keeper": get_debug_id(), "kind": "catch", "ball_spd": _r2(spd)})
+		ball_caught.emit(self)
+	AudioManager.play_sfx("slash", -2.0)
+	AudioManager.play_sfx("oooh", -5.0)
+	AudioManager.play_commentator("raddn", true)
+	shot_saved.emit(self)
 
 
 func _min_lane_dist(from_pos: Vector3, to_pos: Vector3, opponents: Array) -> float:
@@ -307,11 +365,15 @@ func throw_outlet(ball: FloorballBall, teammates: Array, opponents: Array = [], 
 			lead.y = 0.0
 			var dist: float = lead.length()
 			dir = lead.normalized() if dist > 0.1 else Vector3(0.0, 0.0, fwd_z)
-			if GameState.is_classic_mode():
-				spd = clampf(dist * 1.15 + 8.0, 11.0, 17.5)
+			if GameState.is_classic_mode() and not classic_stats.is_empty():
+				# 0x40F16D hold + 0x40EC49 pass speed; keeper release at y=0.5, vy=-0.1*speed (0x40EE7E)
+				spd = ClassicRules.pass_speed(classic_stats, ClassicRules.cpu_keeper_pass_hold(dist))
+				vy = ClassicRules.pass_vy(classic_stats, spd, true)
 			else:
 				spd = clampf(dist * 0.90 + 10.0, 12.0, 20.5)
-			vy = 1.6 if best_lane_d < 1.6 else 0.35
+				vy = 1.6 if best_lane_d < 1.6 else 0.35
+		if GameState.is_classic_mode() and not classic_stats.is_empty():
+			ball.position.y = 0.5 - ClassicRules.BALL_Y_OFFSET
 		ball.release_with_velocity(dir * spd + Vector3(0.0, vy, 0.0), self, false)
 
 	var was_human: bool = is_human_controlled
