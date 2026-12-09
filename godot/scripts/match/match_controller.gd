@@ -13,6 +13,7 @@ var _clock: float = 60.0
 
 var _ball: FloorballBall
 var _camera: Camera3D
+var _cam_look_target: Vector3 = Vector3(0.0, 0.8, 0.0)
 var _hud: MatchHUD
 
 var _home_players: Array[FieldPlayer] = []
@@ -227,6 +228,7 @@ func _build_hud() -> void:
 		get_tree().paused = false
 		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 	)
+	_hud.period_break_continue.connect(_on_period_break_continue)
 	_hud.match_end_continue.connect(_on_match_end_continue)
 
 
@@ -557,7 +559,7 @@ func _process(delta: float) -> void:
 
 	if _phase == MatchPhase.PERIOD_BREAK:
 		_phase_timer -= phase_delta
-		if _phase_timer <= 0.0:
+		if _is_ai_vs_ai() and _phase_timer <= 0.0:
 			_hud.hide_banner()
 			_setup_faceoff(false)
 		_push_ai_debug_update()
@@ -1200,8 +1202,9 @@ func _on_period_ended() -> void:
 		_period += 1
 		_clock = float(GameState.period_seconds)
 		_phase = MatchPhase.PERIOD_BREAK
-		_phase_timer = 2.6
-		_hud.show_banner("PERIODPAUS!", "NÄSTA: PERIOD %d" % _period, 2)
+		_phase_timer = 3.2
+		_hud.show_banner("PERIODPAUS!", "NÄSTA: PERIOD %d" % _period, 2, true, "STARTA PERIOD %d" % _period)
+		AudioManager.play_sfx("jumbo", -4.0)
 		AudioManager.play_commentator("pvila", true)
 		BugReporter.log_event("match", "period_end", {
 			"next_period": _period,
@@ -1213,11 +1216,20 @@ func _on_period_ended() -> void:
 			if GameState.tournament_active:
 				_sudden_death = true
 				_phase = MatchPhase.PERIOD_BREAK
-				_phase_timer = 2.6
-				_hud.show_banner("SUDDEN DEATH!", "NÄSTA MÅL VINNER!", 0)
+				_phase_timer = 3.2
+				_hud.show_banner("SUDDEN DEATH!", "NÄSTA MÅL VINNER!", 0, true, "STARTA SUDDEN DEATH")
+				AudioManager.play_sfx("jumbo", -4.0)
 				BugReporter.log_event("match", "sudden_death", {"score": "%d-%d" % [_home_score, _away_score]})
 				return
 		_finish_match()
+
+
+func _on_period_break_continue() -> void:
+	if _phase != MatchPhase.PERIOD_BREAK:
+		return
+	AudioManager.play_menu("sel1")
+	_hud.hide_banner()
+	_setup_faceoff(false)
 
 
 func _finish_match() -> void:
@@ -1249,10 +1261,11 @@ func _snap_camera() -> void:
 	var target: Vector3 = _ball.position if _ball != null else Vector3.ZERO
 	if GameState.camera_view == GameState.CameraView.WIDTH:
 		_camera.global_position = Vector3(-17.5, 9.2, clampf(target.z * 0.72, -10.5, 10.5))
-		_camera.look_at(Vector3(0.0, 0.8, clampf(target.z * 0.82, -12.0, 12.0)), Vector3.UP)
+		_cam_look_target = Vector3(0.0, 0.8, clampf(target.z * 0.82, -12.0, 12.0))
 	else:
 		_camera.global_position = Vector3(clampf(target.x * 0.45, -4.5, 4.5), 7.8, clampf(target.z - 12.5, -24.5, 4.0))
-		_camera.look_at(Vector3(target.x * 0.55, 0.8, clampf(target.z + 5.0, -10.0, 17.5)), Vector3.UP)
+		_cam_look_target = Vector3(target.x * 0.55, 0.8, clampf(target.z + 5.0, -10.0, 17.5))
+	_camera.look_at(_cam_look_target, Vector3.UP)
 
 
 func _update_camera(delta: float) -> void:
@@ -1262,7 +1275,11 @@ func _update_camera(delta: float) -> void:
 
 	var desired_pos: Vector3
 	var desired_look: Vector3
-	if GameState.camera_view == GameState.CameraView.WIDTH:
+	if _phase == MatchPhase.PERIOD_BREAK:
+		# Lift camera upward and look gently across mid-height so both jumbotron and arena stay in view
+		desired_pos = Vector3(-16.5, 11.2, 5.5) if GameState.camera_view == GameState.CameraView.WIDTH else Vector3(5.5, 11.2, -16.5)
+		desired_look = Vector3(0.0, 6.2, 0.0)
+	elif GameState.camera_view == GameState.CameraView.WIDTH:
 		var zoom_in: float = 5.5 if _phase == MatchPhase.GOAL_CELEBRATION else 0.0
 		desired_pos = Vector3(-17.5 + zoom_in, 9.2 - (2.8 if _phase == MatchPhase.GOAL_CELEBRATION else 0.0), clampf(focus.z * 0.72, -11.5, 11.5))
 		desired_look = Vector3(focus.x * 0.3, 0.85, clampf(focus.z * 0.85, -13.5, 13.5))
@@ -1270,8 +1287,11 @@ func _update_camera(delta: float) -> void:
 		desired_pos = Vector3(clampf(focus.x * 0.45, -4.5, 4.5), 7.8, clampf(focus.z - 12.5, -24.5, 4.0))
 		desired_look = Vector3(focus.x * 0.55, 0.8, clampf(focus.z + 5.0, -10.0, 17.5))
 
-	_camera.global_position = _camera.global_position.lerp(desired_pos, clampf(delta * 5.5, 0.0, 1.0))
-	_camera.look_at(desired_look, Vector3.UP)
+	var cam_speed: float = 3.8 if _phase == MatchPhase.PERIOD_BREAK else 5.5
+	var look_speed: float = 3.8 if _phase == MatchPhase.PERIOD_BREAK else 6.5
+	_camera.global_position = _camera.global_position.lerp(desired_pos, clampf(delta * cam_speed, 0.0, 1.0))
+	_cam_look_target = _cam_look_target.lerp(desired_look, clampf(delta * look_speed, 0.0, 1.0))
+	_camera.look_at(_cam_look_target, Vector3.UP)
 
 
 func get_debug_snapshot() -> Dictionary:

@@ -11,6 +11,7 @@ signal pause_cycle_away_ai_diff
 signal pause_cycle_sim_speed
 signal pause_restart
 signal pause_quit
+signal period_break_continue
 signal match_end_continue
 
 var _font_big: Font
@@ -34,6 +35,7 @@ var _hint_lbl: Label
 var _banner_panel: PanelContainer
 var _banner_title: Label
 var _banner_sub: Label
+var _banner_continue_btn: Button
 var _domare_rect: TextureRect
 var _domare_tex: Texture2D
 
@@ -238,14 +240,19 @@ func _build_hud() -> void:
 
 	var bvb := VBoxContainer.new()
 	bvb.alignment = BoxContainer.ALIGNMENT_CENTER
+	bvb.add_theme_constant_override("separation", 8)
 	bhb.add_child(bvb)
 
 	_banner_title = _make_lbl("MÅÅÅL!", true, 36, Color(1.0, 0.90, 0.18))
 	_banner_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_sub = _make_lbl("", false, 18, Color.WHITE)
 	_banner_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner_continue_btn = _make_pause_btn("NÄSTA PERIOD", func() -> void: period_break_continue.emit())
+	_banner_continue_btn.custom_minimum_size = Vector2(300, 40)
+	_banner_continue_btn.visible = false
 	bvb.add_child(_banner_title)
 	bvb.add_child(_banner_sub)
+	bvb.add_child(_banner_continue_btn)
 
 	# Pause Overlay
 	_pause_overlay = ColorRect.new()
@@ -410,9 +417,18 @@ func update_ai_debug(
 		_ai_debug_overlay.update_debug_data(cam, ball, home_players, away_players, home_keeper, away_keeper, stats)
 
 
-func show_banner(title: String, sub: String, domare_frame: int = -1) -> void:
+func show_banner(title: String, sub: String, domare_frame: int = -1, show_continue_btn: bool = false, continue_label: String = "NÄSTA PERIOD") -> void:
 	_banner_title.text = title
 	_banner_sub.text = sub
+	_banner_continue_btn.visible = show_continue_btn
+	if show_continue_btn:
+		_banner_continue_btn.text = continue_label
+		_banner_panel.offset_top = 110
+		_banner_panel.offset_bottom = 265
+		_banner_continue_btn.grab_focus()
+	else:
+		_banner_panel.offset_top = -140
+		_banner_panel.offset_bottom = -20
 	if domare_frame >= 0 and _domare_tex != null:
 		var atlas := AtlasTexture.new()
 		atlas.atlas = _domare_tex
@@ -426,6 +442,8 @@ func show_banner(title: String, sub: String, domare_frame: int = -1) -> void:
 
 func hide_banner() -> void:
 	_banner_panel.visible = false
+	if _banner_continue_btn != null:
+		_banner_continue_btn.visible = false
 
 
 func set_paused(paused: bool) -> void:
