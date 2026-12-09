@@ -51,6 +51,16 @@ const FORM_HOME: Array[Vector3] = [
 	Vector3(3.8, 0.0, 3.5),    # Right Wing
 ]
 
+# Classic 1997 AI constants reverse-engineered from DATA/Floorball.exe:
+# - 0x40C9AD..0x40CA56: 6 per-difficulty stats (EASY / HARD(Normal) / PRO)
+# - 0x40FA08: shooting zone ~26% of rink length past center (~10.22m from center)
+# - 0x40FB61: tackle check range ~1.5m
+const CLASSIC_SPEED_SCALE: Array[float] = [0.72, 0.90, 1.08]
+const CLASSIC_TACKLE_AGGR: Array[float] = [0.30, 0.65, 1.00]
+const CLASSIC_SHOT_SCALE: Array[float] = [0.45, 0.70, 0.95]
+const CLASSIC_SHOOT_ZONE_Z: float = 10.22
+const CLASSIC_TACKLE_REACH: float = 1.45
+
 
 func _ready() -> void:
 	_clock = float(GameState.period_seconds)
@@ -567,7 +577,7 @@ func _process(delta: float) -> void:
 
 
 func _push_ai_debug_update() -> void:
-	var diff_names := ["NYBÖRJARE", "ORIGINAL", "ELITSERIEN"]
+	var diff_names := ["NYBÖRJARE", "NORMAL", "ELITSERIEN"]
 	var owner_txt: String = "LÖS"
 	if _ball != null and _ball.owner_player != null and is_instance_valid(_ball.owner_player) and _ball.owner_player.has_method("get_debug_id"):
 		owner_txt = _ball.owner_player.get_debug_id()
@@ -672,14 +682,20 @@ func _step_all_players(delta: float) -> void:
 			_cpu_pass_delay[s] -= delta
 
 	var ai_vs_ai: bool = _is_ai_vs_ai()
+	var is_classic: bool = GameState.is_classic_mode()
 	var home_diff: GameState.Difficulty = _get_team_difficulty(0)
 	var away_diff: GameState.Difficulty = _get_team_difficulty(1)
 	var home_speed_mult: float
-	if ai_vs_ai:
-		home_speed_mult = 0.78 if home_diff == GameState.Difficulty.KID_EASY else (1.06 if home_diff == GameState.Difficulty.PRO else 0.94)
+	var away_speed_mult: float
+	if is_classic:
+		home_speed_mult = CLASSIC_SPEED_SCALE[clampi(int(home_diff), 0, 2)] if ai_vs_ai else 1.0
+		away_speed_mult = CLASSIC_SPEED_SCALE[clampi(int(away_diff), 0, 2)]
 	else:
-		home_speed_mult = 1.12 if home_diff == GameState.Difficulty.KID_EASY else 1.0
-	var away_speed_mult: float = 0.78 if away_diff == GameState.Difficulty.KID_EASY else (1.06 if away_diff == GameState.Difficulty.PRO else 0.94)
+		if ai_vs_ai:
+			home_speed_mult = 0.78 if home_diff == GameState.Difficulty.KID_EASY else (1.06 if home_diff == GameState.Difficulty.PRO else 0.94)
+		else:
+			home_speed_mult = 1.12 if home_diff == GameState.Difficulty.KID_EASY else 1.0
+		away_speed_mult = 0.78 if away_diff == GameState.Difficulty.KID_EASY else (1.06 if away_diff == GameState.Difficulty.PRO else 0.94)
 
 	var p1_move: Vector3 = _get_move_vec("p1") if not ai_vs_ai else Vector3.ZERO
 	var p2_move: Vector3 = _get_move_vec("p2") if GameState.game_mode == GameState.GameMode.FRIENDLY_2P else Vector3.ZERO
@@ -822,33 +838,38 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 	var goal_pos := Vector3(0.0, 0.0, attack_z * 16.5)
 	var team_diff: GameState.Difficulty = _get_team_difficulty(side)
 
+	var is_classic_ai: bool = GameState.is_classic_mode()
+
 	# CPU owns the ball!
 	if _ball.owner_player == fp:
 		fp.ai_tackle_timer = 0.0
 		var dist_to_goal: float = fp.position.distance_to(goal_pos)
 		var in_front_of_goal: bool = (side == 0 and fp.position.z < 15.6) or (side == 1 and fp.position.z > -15.6)
-		var in_slot: bool = in_front_of_goal and ((side == 0 and fp.position.z > 8.5) or (side == 1 and fp.position.z < -8.5))
-		if in_front_of_goal and (in_slot or dist_to_goal < 7.5):
+		var shoot_z: float = CLASSIC_SHOOT_ZONE_Z if is_classic_ai else 8.5
+		var shoot_dist: float = 6.5 if is_classic_ai else 7.5
+		var in_slot: bool = in_front_of_goal and ((side == 0 and fp.position.z > shoot_z) or (side == 1 and fp.position.z < -shoot_z))
+		if in_front_of_goal and (in_slot or dist_to_goal < shoot_dist):
 			if _cpu_shoot_delay[side] <= 0.0:
 				fp.set_ai_state("CARRY_SHOOT", goal_pos)
 				var aim_corner: float = randf_range(-0.55, 0.55)
-				if GameState.is_classic_mode():
+				var pwr: float = 0.25 if team_diff == GameState.Difficulty.KID_EASY else randf_range(0.35, 0.85)
+				if is_classic_ai:
 					if team_diff != GameState.Difficulty.KID_EASY:
 						aim_corner = randf_range(-0.88, 0.88)
+					var shot_sc: float = CLASSIC_SHOT_SCALE[clampi(int(team_diff), 0, 2)]
+					pwr = clampf(shot_sc * randf_range(0.65, 1.0), 0.22, 0.95)
 				elif team_diff == GameState.Difficulty.NORMAL:
 					aim_corner = randf_range(-0.88, 0.88)
 				elif team_diff == GameState.Difficulty.PRO:
 					var opp_gk: Goalkeeper = _away_keeper if side == 0 else _home_keeper
 					var open_side: float = -1.0 if opp_gk.position.x >= 0.0 else 1.0
 					aim_corner = open_side * randf_range(0.55, 0.95)
-				var pwr: float = 0.25 if team_diff == GameState.Difficulty.KID_EASY else randf_range(0.35, 0.85)
 				_release_shot(fp, pwr, Vector3(aim_corner, 0.0, attack_z))
 				_cpu_shoot_delay[side] = 0.6
 				return Vector3.ZERO
 		# Pass if pressured by opponent and an open lane exists
 		var opps: Array[FieldPlayer] = _away_players if side == 0 else _home_players
 		var nearest_opp: FieldPlayer = _find_closest_player(opps, fp.position)
-		var is_classic_ai: bool = GameState.is_classic_mode()
 		var in_own_zone: bool = (side == 0 and fp.position.z < -8.0) or (side == 1 and fp.position.z > 8.0)
 		var pass_press_dist: float = 2.0 if is_classic_ai else (4.5 if in_own_zone else 2.6)
 		var pass_rate: float = 2.2 if is_classic_ai else (6.0 if in_own_zone else 2.8)
@@ -895,11 +916,15 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 			var chase_pt: Vector3 = _steer_around_goals(fp.position, carrier.position.lerp(_ball.position, 0.35))
 			var d: Vector3 = chase_pt - fp.position
 			d.y = 0.0
-			var reach: float = 1.20
+			var reach: float = CLASSIC_TACKLE_REACH if is_classic_ai else 1.20
 			var carrier_dist: float = Vector2(carrier.position.x - fp.position.x, carrier.position.z - fp.position.z).length()
 			if fp.steal_stun_timer <= 0.0 and carrier.possession_shield_timer <= 0.0 and carrier_dist < reach - 0.05 and fp.tackle_cooldown <= 0.0:
 				fp.ai_tackle_timer += delta
-				var tackle_delay: float = 0.55 if team_diff == GameState.Difficulty.KID_EASY else (0.25 if team_diff == GameState.Difficulty.NORMAL else 0.10)
+				var tackle_delay: float
+				if is_classic_ai:
+					tackle_delay = lerpf(0.70, 0.15, CLASSIC_TACKLE_AGGR[clampi(int(team_diff), 0, 2)])
+				else:
+					tackle_delay = 0.55 if team_diff == GameState.Difficulty.KID_EASY else (0.25 if team_diff == GameState.Difficulty.NORMAL else 0.10)
 				if fp.ai_tackle_timer >= tackle_delay:
 					fp.ai_tackle_timer = 0.0
 					fp.set_ai_state("CHASE_TACKLE", carrier.position)
@@ -1057,7 +1082,11 @@ func _handle_tackle(actor: FieldPlayer) -> void:
 
 	var hit_victim: String = ""
 	var actor_diff: GameState.Difficulty = _get_team_difficulty(actor.team_side)
-	var reach: float = 1.45 if (actor.team_side == 0 and not _is_ai_vs_ai() and actor_diff == GameState.Difficulty.KID_EASY) else 1.20
+	var reach: float = 1.20
+	if GameState.is_classic_mode() and not actor.is_human_controlled:
+		reach = CLASSIC_TACKLE_REACH
+	elif actor.team_side == 0 and not _is_ai_vs_ai() and actor_diff == GameState.Difficulty.KID_EASY:
+		reach = 1.45
 	if _ball.owner_player != null and _ball.owner_player is FieldPlayer:
 		var carrier: FieldPlayer = _ball.owner_player
 		if carrier.team_side != actor.team_side and carrier.possession_shield_timer <= 0.0 and carrier.position.distance_to(actor.position) < reach:

@@ -371,7 +371,7 @@ func update_score_clock(h_score: int, a_score: int, period: int, sudden_death: b
 
 
 func update_player_bars(p1: Node, p1_charge: float, p2: Node, p2_charge: float) -> void:
-	var short_d := ["NYB", "ORG", "PRO"]
+	var short_d := ["NYB", "NOR", "PRO"]
 	if p1 != null:
 		var suffix1: String = " (MV)" if p1 is Goalkeeper else ""
 		if _is_ai_vs_ai:
@@ -464,7 +464,7 @@ func refresh_pause_labels(sim_speed: float = -1.0) -> void:
 	if sim_speed > 0.0:
 		_sim_speed_cached = sim_speed
 	_pause_cam_btn.text = "KAMERA: " + ("SIDOVY" if GameState.camera_view == GameState.CameraView.WIDTH else "LÄNGDVY")
-	var d_names := ["NYBÖRJARE", "ORIGINAL", "ELITSERIEN"]
+	var d_names := ["NYBÖRJARE", "NORMAL", "ELITSERIEN"]
 	_pause_diff_btn.text = "NIVÅ: " + d_names[clampi(int(GameState.difficulty), 0, 2)]
 	_pause_mode_btn.text = "SPELKÄNSLA: " + ("CLASSIC (1997)" if GameState.is_classic_mode() else "ENHANCED")
 	_pause_debug_btn.text = "AI DEBUG-VY: " + ("PÅ" if GameState.debug_ai_overlay else "AV")

@@ -13,6 +13,9 @@ godot/assets/
 godot/.godot/
 bug_reports/
 
+# Local reverse-engineering reference (never commit)
+decomp/
+
 # OS & temporary files
 *.tmp
 *.log

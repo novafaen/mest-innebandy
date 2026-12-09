@@ -511,9 +511,9 @@ func _refresh_controls_footer() -> void:
 
 
 func _refresh_settings_labels() -> void:
-	var diff_txt: String = "NYBÖRJARE"
+	var diff_txt: String = "NYBÖRJARE (LÄTT)"
 	if GameState.difficulty == GameState.Difficulty.NORMAL:
-		diff_txt = "ORIGINAL 1997 (MEDEL)"
+		diff_txt = "NORMAL (MEDEL)"
 	elif GameState.difficulty == GameState.Difficulty.PRO:
 		diff_txt = "ELITSERIEN (SVÅR)"
 	_btn_diff.text = "NIVÅ: " + diff_txt
@@ -569,7 +569,7 @@ func _back_team_pick() -> void:
 
 
 func _diff_short(d: GameState.Difficulty) -> String:
-	return ["NYBÖRJARE", "ORIGINAL", "ELITSERIEN"][clampi(int(d), 0, 2)]
+	return ["NYBÖRJARE", "NORMAL", "ELITSERIEN"][clampi(int(d), 0, 2)]
 
 
 func _cycle_step_ai_diff(dir: int) -> void:
