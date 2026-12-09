@@ -72,19 +72,35 @@ func step_physics(delta: float) -> void:
 		return
 
 	var prev_pos: Vector3 = position
-	# Gravity & drag
-	vel.y -= 9.8 * delta
-	var on_floor: bool = position.y <= 0.03
-	var drag: float = 0.48 if on_floor else 0.25
-	vel.x *= maxf(0.0, 1.0 - drag * delta)
-	vel.z *= maxf(0.0, 1.0 - drag * delta)
-	if on_floor:
-		var h_spd: float = Vector2(vel.x, vel.z).length()
-		if h_spd > 0.001:
-			var new_spd: float = maxf(0.0, h_spd - 0.65 * delta)
-			var ratio: float = new_spd / h_spd
-			vel.x *= ratio
-			vel.z *= ratio
+	var is_classic: bool = GameState.is_classic_mode()
+	if is_classic:
+		# Classic 1997 (Floorball.exe 0x411DB0..0x4128C3): g=10, vy clamped [-5,5], floor damping 0.75^t
+		if position.y > 0.05:
+			vel.y = clampf(vel.y - 10.0 * delta, -5.0, 5.0)
+		else:
+			vel.y -= 10.0 * delta
+		if position.y <= 0.15:
+			var floor_damp: float = pow(0.75, delta)
+			vel.x *= floor_damp
+			vel.z *= floor_damp
+		if Vector2(vel.x, vel.z).length() > 9.8:
+			var air_d: float = maxf(0.0, 1.0 - 0.56 * delta)
+			vel.x *= air_d
+			vel.z *= air_d
+	else:
+		# Enhanced gravity & drag
+		vel.y -= 9.8 * delta
+		var on_floor: bool = position.y <= 0.03
+		var drag: float = 0.48 if on_floor else 0.25
+		vel.x *= maxf(0.0, 1.0 - drag * delta)
+		vel.z *= maxf(0.0, 1.0 - drag * delta)
+		if on_floor:
+			var h_spd: float = Vector2(vel.x, vel.z).length()
+			if h_spd > 0.001:
+				var new_spd: float = maxf(0.0, h_spd - 0.65 * delta)
+				var ratio: float = new_spd / h_spd
+				vel.x *= ratio
+				vel.z *= ratio
 
 	position += vel * delta
 
@@ -96,12 +112,20 @@ func step_physics(delta: float) -> void:
 	# Floor bounce
 	if position.y < 0.0:
 		position.y = 0.0
-		if absf(vel.y) > 0.7:
-			vel.y = -vel.y * 0.42
-			if absf(vel.y) > 1.4:
-				AudioManager.play_sfx("bounce", -8.0, randf_range(0.95, 1.08))
+		if is_classic:
+			if absf(vel.y) >= 0.6:
+				vel.y = -vel.y * 0.70
+				if absf(vel.y) > 1.4:
+					AudioManager.play_sfx("bounce", -8.0, randf_range(0.95, 1.08))
+			else:
+				vel.y = 0.0
 		else:
-			vel.y = 0.0
+			if absf(vel.y) > 0.7:
+				vel.y = -vel.y * 0.42
+				if absf(vel.y) > 1.4:
+					AudioManager.play_sfx("bounce", -8.0, randf_range(0.95, 1.08))
+			else:
+				vel.y = 0.0
 		is_shot_in_flight = false
 
 	# Rink boards + rounded corners
@@ -124,6 +148,7 @@ func _sync_shadow() -> void:
 func _collide_rink_boards() -> void:
 	var inner_x: float = RINK_HALF_X - CORNER_R
 	var inner_z: float = RINK_HALF_Z - CORNER_R
+	var rest: float = 0.70 if GameState.is_classic_mode() else 0.68
 	var bounced: bool = false
 
 	if absf(position.x) > inner_x and absf(position.z) > inner_z:
@@ -140,30 +165,30 @@ func _collide_rink_boards() -> void:
 			position.z = cz + nz * max_r
 			var vn: float = vel.x * nx + vel.z * nz
 			if vn > 0.0:
-				vel.x -= 1.68 * vn * nx
-				vel.z -= 1.68 * vn * nz
+				vel.x -= (1.0 + rest) * vn * nx
+				vel.z -= (1.0 + rest) * vn * nz
 				bounced = true
 	else:
 		if position.x > RINK_HALF_X - BALL_R:
 			position.x = RINK_HALF_X - BALL_R
 			if vel.x > 0.0:
-				vel.x = -vel.x * 0.68
+				vel.x = -vel.x * rest
 				bounced = true
 		elif position.x < -(RINK_HALF_X - BALL_R):
 			position.x = -(RINK_HALF_X - BALL_R)
 			if vel.x < 0.0:
-				vel.x = -vel.x * 0.68
+				vel.x = -vel.x * rest
 				bounced = true
 
 		if position.z > RINK_HALF_Z - BALL_R:
 			position.z = RINK_HALF_Z - BALL_R
 			if vel.z > 0.0:
-				vel.z = -vel.z * 0.68
+				vel.z = -vel.z * rest
 				bounced = true
 		elif position.z < -(RINK_HALF_Z - BALL_R):
 			position.z = -(RINK_HALF_Z - BALL_R)
 			if vel.z < 0.0:
-				vel.z = -vel.z * 0.68
+				vel.z = -vel.z * rest
 				bounced = true
 
 	if bounced:
@@ -231,9 +256,17 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 			var dz_back: float = absf(position.z - (back_z + sgn * BALL_R))
 			if dz_back < dx_side:
 				position.z = back_z + sgn * (BALL_R + 0.02)
-				vel.z = -vel.z * 0.5
+				if GameState.is_classic_mode():
+					vel.z = -vel.z * 0.10
+					vel.x *= 0.25
+				else:
+					vel.z = -vel.z * 0.5
 			else:
 				var sx: float = 1.0 if position.x >= 0.0 else -1.0
 				position.x = sx * (GOAL_HALF_W + BALL_R + 0.02)
-				vel.x = -vel.x * 0.5
+				if GameState.is_classic_mode():
+					vel.x = -vel.x * 0.10
+					vel.z *= 0.25
+				else:
+					vel.x = -vel.x * 0.5
 			AudioManager.play_sfx("bounce", -6.0)

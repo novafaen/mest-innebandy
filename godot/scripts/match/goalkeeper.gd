@@ -166,7 +166,8 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 		return
 
 	# Track ball laterally across goal mouth
-	var react_speed: float = 2.4 if is_cpu_easy else (3.9 + skill * 1.0)
+	var is_classic: bool = GameState.is_classic_mode()
+	var react_speed: float = (3.1 if is_cpu_easy else (4.2 + skill * 1.1)) if is_classic else (2.4 if is_cpu_easy else (3.9 + skill * 1.0))
 	var target_x: float = clampf(ball.position.x * 0.72, -0.68, 0.68)
 	ai_target_x = target_x
 	position.x = move_toward(position.x, target_x, react_speed * delta)
@@ -186,9 +187,17 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 	if ball.owner_player == null and not ball.goal_locked and (ball.pickup_cooldown <= 0.0 or ball.last_touch_team != team_side):
 		var dx: float = absf(ball.position.x - position.x)
 		var dz: float = absf(ball.position.z - position.z)
-		var save_reach_x: float = 0.30 if is_cpu_easy else 0.42
-		var save_reach_y: float = 0.80 if is_cpu_easy else 1.00
-		var eff_reach_x: float = save_reach_x * (0.72 if ball.vel.length() > 21.0 else 1.0)
+		var save_reach_x: float
+		var save_reach_y: float
+		var eff_reach_x: float
+		if is_classic:
+			save_reach_x = 0.36 if is_cpu_easy else 0.48
+			save_reach_y = 0.85 if is_cpu_easy else 1.05
+			eff_reach_x = save_reach_x
+		else:
+			save_reach_x = 0.30 if is_cpu_easy else 0.42
+			save_reach_y = 0.80 if is_cpu_easy else 1.00
+			eff_reach_x = save_reach_x * (0.72 if ball.vel.length() > 21.0 else 1.0)
 		if dx < eff_reach_x and dz < 0.38 and ball.position.y < save_reach_y:
 			_set_pose(2)
 			_save_pose_timer = 0.55
@@ -262,8 +271,12 @@ func throw_outlet(ball: FloorballBall, teammates: Array, opponents: Array = [], 
 				if od < min_opp_d:
 					min_opp_d = od
 		var min_lane_d: float = _min_lane_dist(position, fp.position, opponents)
-		var fwd_gain: float = clampf((fp.position.z - position.z) * fwd_z, 0.0, 14.0)
-		var score: float = minf(min_opp_d, 6.0) * 1.8 + fwd_gain * 0.14 - absf(d - 9.0) * 0.18
+		var score: float
+		if GameState.is_classic_mode():
+			score = minf(min_opp_d, 6.0) * 1.8 - absf(d - 7.5) * 0.25
+		else:
+			var fwd_gain: float = clampf((fp.position.z - position.z) * fwd_z, 0.0, 14.0)
+			score = minf(min_opp_d, 6.0) * 1.8 + fwd_gain * 0.14 - absf(d - 9.0) * 0.18
 		if min_lane_d < 1.6:
 			score -= (1.6 - min_lane_d) * 10.0
 		if has_aim:
@@ -294,7 +307,10 @@ func throw_outlet(ball: FloorballBall, teammates: Array, opponents: Array = [], 
 			lead.y = 0.0
 			var dist: float = lead.length()
 			dir = lead.normalized() if dist > 0.1 else Vector3(0.0, 0.0, fwd_z)
-			spd = clampf(dist * 0.90 + 10.0, 12.0, 20.5)
+			if GameState.is_classic_mode():
+				spd = clampf(dist * 1.15 + 8.0, 11.0, 17.5)
+			else:
+				spd = clampf(dist * 0.90 + 10.0, 12.0, 20.5)
 			vy = 1.6 if best_lane_d < 1.6 else 0.35
 		ball.release_with_velocity(dir * spd + Vector3(0.0, vy, 0.0), self, false)
 

@@ -24,13 +24,20 @@ enum CommentatorMode {
 	OFF,
 }
 
+enum GameplayMode {
+	CLASSIC,
+	ENHANCED,
+}
+
 var teams: Array[Dictionary] = []
 
 var game_mode: GameMode = GameMode.FRIENDLY_1P
 var difficulty: Difficulty = Difficulty.KID_EASY
 var ai_home_difficulty: Difficulty = Difficulty.PRO
 var ai_away_difficulty: Difficulty = Difficulty.KID_EASY
+var debug_mode_enabled: bool = false
 var debug_ai_overlay: bool = false
+var gameplay_mode: GameplayMode = GameplayMode.ENHANCED
 var camera_view: CameraView = CameraView.WIDTH
 var commentator_mode: CommentatorMode = CommentatorMode.ON
 var period_seconds: int = 60  # Default 1 min periods (kid-friendly), selectable: 60, 120, 180, 300
@@ -55,9 +62,29 @@ var last_away_score: int = 0
 var last_match_finished: bool = false
 
 
+func is_classic_mode() -> bool:
+	return gameplay_mode == GameplayMode.CLASSIC
+
+
 func _ready() -> void:
+	debug_mode_enabled = detect_debug_arg()
+	debug_ai_overlay = debug_mode_enabled
 	if AssetLoader.is_ready():
 		reload_teams()
+
+
+func detect_debug_arg(custom_args: PackedStringArray = PackedStringArray()) -> bool:
+	var all_args: PackedStringArray = PackedStringArray()
+	if not custom_args.is_empty():
+		all_args.append_array(custom_args)
+	else:
+		all_args.append_array(OS.get_cmdline_args())
+		all_args.append_array(OS.get_cmdline_user_args())
+	for a in all_args:
+		var low: String = str(a).strip_edges().to_lower()
+		if low == "-debug" or low == "--debug":
+			return true
+	return false
 
 
 func reload_teams() -> void:

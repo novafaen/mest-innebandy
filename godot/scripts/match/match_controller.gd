@@ -192,6 +192,10 @@ func _build_hud() -> void:
 		GameState.difficulty = ((int(GameState.difficulty) + 1) % 3) as GameState.Difficulty
 		_hud.refresh_pause_labels(_sim_speed)
 	)
+	_hud.pause_toggle_gameplay_mode.connect(func() -> void:
+		GameState.gameplay_mode = GameState.GameplayMode.CLASSIC if GameState.gameplay_mode == GameState.GameplayMode.ENHANCED else GameState.GameplayMode.ENHANCED
+		_hud.refresh_pause_labels(_sim_speed)
+	)
 	_hud.pause_toggle_debug.connect(func() -> void:
 		GameState.debug_ai_overlay = not GameState.debug_ai_overlay
 		_hud.refresh_pause_labels(_sim_speed)
@@ -255,6 +259,8 @@ func _set_p2_controlled(fp: FieldPlayer) -> void:
 
 
 func _on_keeper_caught(keeper: Goalkeeper) -> void:
+	if GameState.is_classic_mode():
+		return
 	if keeper == _home_keeper and not _is_ai_vs_ai():
 		var prev_id: String = _p1_ctrl.get_debug_id() if (_p1_ctrl != null and is_instance_valid(_p1_ctrl)) else "none"
 		_p1_keeper_ctrl = true
@@ -635,8 +641,9 @@ func _step_playing_tick(delta: float) -> void:
 
 	var home_diff: GameState.Difficulty = _get_team_difficulty(0)
 	var away_diff: GameState.Difficulty = _get_team_difficulty(1)
-	var home_human: bool = not _is_ai_vs_ai()
-	var away_human: bool = GameState.game_mode == GameState.GameMode.FRIENDLY_2P
+	var is_classic: bool = GameState.is_classic_mode()
+	var home_human: bool = not _is_ai_vs_ai() and not is_classic
+	var away_human: bool = GameState.game_mode == GameState.GameMode.FRIENDLY_2P and not is_classic
 	_home_keeper.step_keeper(delta, _ball, _home_players, home_diff == GameState.Difficulty.KID_EASY, _away_players, home_human, _get_move_vec("p1") if home_human else Vector3.ZERO)
 	_away_keeper.step_keeper(delta, _ball, _away_players, away_diff == GameState.Difficulty.KID_EASY, _home_players, away_human, _get_move_vec("p2") if away_human else Vector3.ZERO)
 	if _p1_keeper_ctrl and _ball.owner_player != _home_keeper:
@@ -825,7 +832,10 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 			if _cpu_shoot_delay[side] <= 0.0:
 				fp.set_ai_state("CARRY_SHOOT", goal_pos)
 				var aim_corner: float = randf_range(-0.55, 0.55)
-				if team_diff == GameState.Difficulty.NORMAL:
+				if GameState.is_classic_mode():
+					if team_diff != GameState.Difficulty.KID_EASY:
+						aim_corner = randf_range(-0.88, 0.88)
+				elif team_diff == GameState.Difficulty.NORMAL:
 					aim_corner = randf_range(-0.88, 0.88)
 				elif team_diff == GameState.Difficulty.PRO:
 					var opp_gk: Goalkeeper = _away_keeper if side == 0 else _home_keeper
@@ -838,9 +848,10 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		# Pass if pressured by opponent and an open lane exists
 		var opps: Array[FieldPlayer] = _away_players if side == 0 else _home_players
 		var nearest_opp: FieldPlayer = _find_closest_player(opps, fp.position)
+		var is_classic_ai: bool = GameState.is_classic_mode()
 		var in_own_zone: bool = (side == 0 and fp.position.z < -8.0) or (side == 1 and fp.position.z > 8.0)
-		var pass_press_dist: float = 4.5 if in_own_zone else 2.6
-		var pass_rate: float = 6.0 if in_own_zone else 2.8
+		var pass_press_dist: float = 2.0 if is_classic_ai else (4.5 if in_own_zone else 2.6)
+		var pass_rate: float = 2.2 if is_classic_ai else (6.0 if in_own_zone else 2.8)
 		if nearest_opp != null and nearest_opp.position.distance_to(fp.position) < pass_press_dist and _cpu_pass_delay[side] <= 0.0:
 			if randf() < pass_rate * delta:
 				var open_mate: FieldPlayer = _find_open_ai_pass_target(side, fp, opps)
@@ -852,7 +863,7 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 					_cpu_pass_delay[side] = 0.65
 					return Vector3.ZERO
 		var drive_x: float = clampf(-fp.position.x * 0.3, -2.5, 2.5)
-		if in_own_zone and nearest_opp != null and nearest_opp.position.distance_to(fp.position) < 5.0:
+		if not is_classic_ai and in_own_zone and nearest_opp != null and nearest_opp.position.distance_to(fp.position) < 5.0:
 			drive_x = clampf(fp.position.x + (3.2 if fp.position.x >= nearest_opp.position.x else -3.2), -6.5, 6.5)
 		var drive_target := Vector3(drive_x, 0.0, attack_z * 12.5)
 		var steer_target: Vector3 = _steer_around_goals(fp.position, drive_target)
@@ -931,12 +942,13 @@ func _check_loose_ball_pickup() -> void:
 	var all_fp: Array[FieldPlayer] = _home_players + _away_players
 	var best: FieldPlayer = null
 	var best_d: float = 999.0
+	var is_classic: bool = GameState.is_classic_mode()
 	for fp in all_fp:
 		if fp.steal_stun_timer > 0.0:
 			continue
 		if _ball.pickup_cooldown > 0.0 and fp == _ball.last_touch_player:
 			continue
-		var is_team_pass: bool = (not _ball.is_shot_in_flight and _ball.last_touch_team == fp.team_side and _ball.last_touch_player != fp)
+		var is_team_pass: bool = (not is_classic and not _ball.is_shot_in_flight and _ball.last_touch_team == fp.team_side and _ball.last_touch_player != fp)
 		var pickup_r: float = 1.05 if is_team_pass else 0.88
 		var d: float = Vector2(fp.position.x - _ball.position.x, fp.position.z - _ball.position.z).length()
 		if d < pickup_r and d < best_d:
@@ -947,7 +959,7 @@ func _check_loose_ball_pickup() -> void:
 		_ball.last_touch_player = best
 		_ball.last_touch_team = best.team_side
 		_ball.is_shot_in_flight = false
-		best.possession_shield_timer = 0.50
+		best.possession_shield_timer = 0.0 if is_classic else 0.50
 		BugReporter.log_event("ball", "pickup", {
 			"player": best.get_debug_id(),
 			"team": best.team_side,
@@ -958,8 +970,11 @@ func _check_loose_ball_pickup() -> void:
 		elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
 			_set_p2_controlled(best)
 		if not best.is_human_controlled:
-			var in_own_zone: bool = (best.team_side == 0 and best.position.z < -8.0) or (best.team_side == 1 and best.position.z > 8.0)
-			_cpu_pass_delay[best.team_side] = maxf(_cpu_pass_delay[best.team_side], 0.15 if in_own_zone else 0.35)
+			if is_classic:
+				_cpu_pass_delay[best.team_side] = maxf(_cpu_pass_delay[best.team_side], 0.45)
+			else:
+				var in_own_zone: bool = (best.team_side == 0 and best.position.z < -8.0) or (best.team_side == 1 and best.position.z > 8.0)
+				_cpu_pass_delay[best.team_side] = maxf(_cpu_pass_delay[best.team_side], 0.15 if in_own_zone else 0.35)
 
 
 func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> void:
@@ -986,15 +1001,21 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3) -> 
 		var pass_dir: Vector3 = dir
 		var pass_spd: float = 15.0
 		if best_mate != null:
-			var raw_dist: float = actor.position.distance_to(best_mate.position)
-			var est_t: float = clampf(raw_dist / 17.0, 0.06, 0.50)
-			var target_pt: Vector3 = best_mate.position + best_mate.vel * (est_t * 0.65)
-			target_pt.x = clampf(target_pt.x, -(FloorballBall.RINK_HALF_X - 0.8), FloorballBall.RINK_HALF_X - 0.8)
-			target_pt.z = clampf(target_pt.z, -(FloorballBall.RINK_HALF_Z - 0.8), FloorballBall.RINK_HALF_Z - 0.8)
-			var lead: Vector3 = target_pt - actor.position
-			lead.y = 0.0
-			pass_dir = lead.normalized() if lead.length() > 0.05 else dir
-			pass_spd = clampf(lead.length() * 0.95 + 10.5, 12.5, 22.0)
+			if GameState.is_classic_mode():
+				var c_lead: Vector3 = best_mate.position + best_mate.vel * 0.15 - actor.position
+				c_lead.y = 0.0
+				pass_dir = c_lead.normalized() if c_lead.length() > 0.05 else dir
+				pass_spd = clampf(c_lead.length() * 1.15 + 8.5, 11.0, 18.0)
+			else:
+				var raw_dist: float = actor.position.distance_to(best_mate.position)
+				var est_t: float = clampf(raw_dist / 17.0, 0.06, 0.50)
+				var target_pt: Vector3 = best_mate.position + best_mate.vel * (est_t * 0.65)
+				target_pt.x = clampf(target_pt.x, -(FloorballBall.RINK_HALF_X - 0.8), FloorballBall.RINK_HALF_X - 0.8)
+				target_pt.z = clampf(target_pt.z, -(FloorballBall.RINK_HALF_Z - 0.8), FloorballBall.RINK_HALF_Z - 0.8)
+				var lead: Vector3 = target_pt - actor.position
+				lead.y = 0.0
+				pass_dir = lead.normalized() if lead.length() > 0.05 else dir
+				pass_spd = clampf(lead.length() * 0.95 + 10.5, 12.5, 22.0)
 			if side == 0 and not _is_ai_vs_ai():
 				_set_p1_controlled(best_mate)
 			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
@@ -1042,7 +1063,7 @@ func _handle_tackle(actor: FieldPlayer) -> void:
 		if carrier.team_side != actor.team_side and carrier.possession_shield_timer <= 0.0 and carrier.position.distance_to(actor.position) < reach:
 			hit_victim = carrier.get_debug_id()
 			carrier.steal_stun_timer = 0.65
-			actor.possession_shield_timer = 0.50
+			actor.possession_shield_timer = 0.0 if GameState.is_classic_mode() else 0.50
 			_ball.owner_player = actor
 			_ball.last_touch_player = actor
 			_ball.last_touch_team = actor.team_side

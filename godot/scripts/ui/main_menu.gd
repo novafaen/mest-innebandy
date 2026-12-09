@@ -14,7 +14,9 @@ var _controls_panel: ControlsPanel
 var _team_panel: Control
 
 var _home_buttons: Array[Button] = []
+var _btn_ai_vs_ai: Button = null
 var _btn_diff: Button
+var _btn_gameplay_mode: Button
 var _btn_period: Button
 var _btn_cam: Button
 var _btn_comm: Button
@@ -213,14 +215,14 @@ func _build_ui() -> void:
 	body.add_child(_home_panel)
 
 	var hvbox := VBoxContainer.new()
-	hvbox.add_theme_constant_override("separation", 10)
+	hvbox.add_theme_constant_override("separation", 10 if GameState.debug_mode_enabled else 14)
 	_home_panel.add_child(hvbox)
 
 	var b1 := _make_menu_button("1 SPELARE  (SNABBMATCH)", func() -> void:
 		AudioManager.play_menu("sel1")
 		GameState.game_mode = GameState.GameMode.FRIENDLY_1P
 		GameState.tournament_active = false
-		GameState.debug_ai_overlay = false
+		GameState.debug_ai_overlay = GameState.debug_mode_enabled
 		_pick_step = 0
 		_show_page(Page.TEAM_SELECT)
 	)
@@ -228,22 +230,14 @@ func _build_ui() -> void:
 		AudioManager.play_menu("sel1")
 		GameState.game_mode = GameState.GameMode.FRIENDLY_2P
 		GameState.tournament_active = false
-		GameState.debug_ai_overlay = false
+		GameState.debug_ai_overlay = GameState.debug_mode_enabled
 		_pick_step = 0
 		_show_page(Page.TEAM_SELECT)
 	)
 	var b3 := _make_menu_button("SM-SLUTSPEL  (TURNERING)", func() -> void:
 		AudioManager.play_menu("sel1")
 		GameState.game_mode = GameState.GameMode.TOURNAMENT
-		GameState.debug_ai_overlay = false
-		_pick_step = 0
-		_show_page(Page.TEAM_SELECT)
-	)
-	var b_ai := _make_menu_button("AI VS AI  (DEBUG-VY)", func() -> void:
-		AudioManager.play_menu("sel1")
-		GameState.game_mode = GameState.GameMode.AI_VS_AI
-		GameState.tournament_active = false
-		GameState.debug_ai_overlay = true
+		GameState.debug_ai_overlay = GameState.debug_mode_enabled
 		_pick_step = 0
 		_show_page(Page.TEAM_SELECT)
 	)
@@ -254,9 +248,21 @@ func _build_ui() -> void:
 	var b5 := _make_menu_button("AVSLUTA", func() -> void:
 		get_tree().quit()
 	)
-	_home_buttons = [b1, b2, b3, b_ai, b4, b5]
+	_home_buttons = [b1, b2, b3]
+	if GameState.debug_mode_enabled:
+		_btn_ai_vs_ai = _make_menu_button("AI VS AI  (DEBUG-VY)", func() -> void:
+			AudioManager.play_menu("sel1")
+			GameState.game_mode = GameState.GameMode.AI_VS_AI
+			GameState.tournament_active = false
+			GameState.debug_ai_overlay = true
+			_pick_step = 0
+			_show_page(Page.TEAM_SELECT)
+		)
+		_home_buttons.append(_btn_ai_vs_ai)
+	_home_buttons.append_array([b4, b5])
+	var btn_h: int = 48 if GameState.debug_mode_enabled else 54
 	for b in _home_buttons:
-		b.custom_minimum_size = Vector2(460, 48)
+		b.custom_minimum_size = Vector2(460, btn_h)
 		hvbox.add_child(b)
 
 	# --- SETTINGS PAGE ---
@@ -265,7 +271,7 @@ func _build_ui() -> void:
 	body.add_child(_settings_panel)
 
 	var svbox := VBoxContainer.new()
-	svbox.add_theme_constant_override("separation", 14)
+	svbox.add_theme_constant_override("separation", 10)
 	_settings_panel.add_child(svbox)
 
 	var stitle := _make_label("INSTÄLLNINGAR", true, 28, Color(1.0, 0.9, 0.25))
@@ -275,6 +281,11 @@ func _build_ui() -> void:
 	_btn_diff = _make_menu_button("", func() -> void:
 		AudioManager.play_menu("sel2")
 		GameState.difficulty = ((int(GameState.difficulty) + 1) % 3) as GameState.Difficulty
+		_refresh_settings_labels()
+	)
+	_btn_gameplay_mode = _make_menu_button("", func() -> void:
+		AudioManager.play_menu("sel2")
+		GameState.gameplay_mode = GameState.GameplayMode.CLASSIC if GameState.gameplay_mode == GameState.GameplayMode.ENHANCED else GameState.GameplayMode.ENHANCED
 		_refresh_settings_labels()
 	)
 	_btn_period = _make_menu_button("", func() -> void:
@@ -302,7 +313,8 @@ func _build_ui() -> void:
 		AudioManager.play_menu("no")
 		_show_page(Page.HOME)
 	)
-	for b in [_btn_diff, _btn_period, _btn_cam, _btn_comm, _btn_controls, _btn_settings_back]:
+	for b in [_btn_diff, _btn_gameplay_mode, _btn_period, _btn_cam, _btn_comm, _btn_controls, _btn_settings_back]:
+		b.custom_minimum_size = Vector2(460, 46)
 		svbox.add_child(b)
 
 	# --- CONTROLS PAGE ---
@@ -505,6 +517,7 @@ func _refresh_settings_labels() -> void:
 	elif GameState.difficulty == GameState.Difficulty.PRO:
 		diff_txt = "ELITSERIEN (SVÅR)"
 	_btn_diff.text = "NIVÅ: " + diff_txt
+	_btn_gameplay_mode.text = "SPELKÄNSLA: " + ("CLASSIC (ORIGINAL 1997)" if GameState.is_classic_mode() else "ENHANCED (FÖRBÄTTRAD)")
 
 	_btn_period.text = "MATCHTID: 3 X %d MIN" % (GameState.period_seconds / 60)
 	_btn_cam.text = "KAMERA: " + ("SIDOVY (TV)" if GameState.camera_view == GameState.CameraView.WIDTH else "LÄNGDVY")

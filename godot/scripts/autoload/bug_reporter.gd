@@ -277,6 +277,7 @@ func capture_report(note: String = "", force: bool = false) -> Dictionary:
 		"event_count": events_out.size(),
 		"game_state": {
 			"game_mode": GameState.GameMode.keys()[clampi(int(GameState.game_mode), 0, GameState.GameMode.size() - 1)],
+			"gameplay_mode": GameState.GameplayMode.keys()[clampi(int(GameState.gameplay_mode), 0, GameState.GameplayMode.size() - 1)],
 			"difficulty": GameState.Difficulty.keys()[clampi(int(GameState.difficulty), 0, GameState.Difficulty.size() - 1)],
 			"ai_home_difficulty": GameState.Difficulty.keys()[clampi(int(GameState.ai_home_difficulty), 0, GameState.Difficulty.size() - 1)],
 			"ai_away_difficulty": GameState.Difficulty.keys()[clampi(int(GameState.ai_away_difficulty), 0, GameState.Difficulty.size() - 1)],

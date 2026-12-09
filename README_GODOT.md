@@ -42,7 +42,8 @@ Standardtangenter:
 
 ## Barnvänliga funktioner & hemligheter
 - **7-åringsläge (*Nybörjare*):** Valt som standard under *Inställningar*. Lagom tempo för att hinna reagera, snällare motståndarmålvakt och extra hjälpsamma passningar. Går att växla till *Original 1997* eller *Elitserien* när som helst (även i pausmenyn!).
-- **AI vs AI (Debug-vy):** Låt två AI-lag möta varandra med helt oberoende svårighetsgrad (t.ex. *Elitserien* mot *Nybörjare*). Visar 3D-projicerade målpunkter, tillståndsetiketter, skott-/räddningsstatistik i realtid, samt stöd för simuleringstempo (`1X / 2X / 4X`) via pausmenyn eller `Skjut`/`Passa`-knapparna.
+- **Spelkänsla (*Enhanced* / *Classic (Original 1997)*):** Växla mellan **Enhanced** *(förbättrad fysik, passningar, zon-AI och målvaktskontroll — valt som standard)* och **Classic** *(fysikkonstanter, studs, AI-pass/skott och automatisk målvakt efterliknade från originalets `Floorball.exe` 1997)* under *Inställningar* eller i pausmenyn.
+- **AI vs AI & Debug-vy (`-debug`):** Starta spelet med `-debug` (t.ex. `Spela_Mest_Innebandy.bat -debug` eller `Godot... --path godot -- -debug`) för att låsa upp **AI VS AI (DEBUG-VY)** på huvudmenyn samt visa 3D-projicerade målpunkter, tillståndsetiketter och realtidsstatistik även i vanliga matcher (kan växlas i pausmenyn).
 - **Smurf-Mats:** Under *Inställningar -> Kommentator* kan du slå på originalets klassiska *Smurf-Mats*-läge där Mats Strandberg kommenterar med ljus heliumröst!
 - **SM-Slutspel:** 8-lagsturnering från kvartsfinal till SM-final (med Sudden Death vid oavgjort).
 

@@ -4,6 +4,7 @@ extends CanvasLayer
 signal pause_resume
 signal pause_toggle_camera
 signal pause_cycle_difficulty
+signal pause_toggle_gameplay_mode
 signal pause_toggle_debug
 signal pause_cycle_home_ai_diff
 signal pause_cycle_away_ai_diff
@@ -40,6 +41,7 @@ var _pause_overlay: Control
 var _pause_menu_box: Control
 var _pause_cam_btn: Button
 var _pause_diff_btn: Button
+var _pause_mode_btn: Button
 var _pause_debug_btn: Button
 var _pause_home_ai_btn: Button
 var _pause_away_ai_btn: Button
@@ -258,7 +260,7 @@ func _build_hud() -> void:
 	_pause_overlay.add_child(pc)
 	_pause_menu_box = pc
 	var pvb := VBoxContainer.new()
-	pvb.add_theme_constant_override("separation", 12)
+	pvb.add_theme_constant_override("separation", 8)
 	pc.add_child(pvb)
 	var p_lbl := _make_lbl("PAUS", true, 36, Color(1.0, 0.88, 0.15))
 	p_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -267,6 +269,7 @@ func _build_hud() -> void:
 	_pause_resume_btn = _make_pause_btn("FORTSÄTT MATCHEN", func() -> void: pause_resume.emit())
 	_pause_cam_btn = _make_pause_btn("KAMERA", func() -> void: pause_toggle_camera.emit())
 	_pause_diff_btn = _make_pause_btn("SVÅRIGHETSGRAD", func() -> void: pause_cycle_difficulty.emit())
+	_pause_mode_btn = _make_pause_btn("SPELKÄNSLA", func() -> void: pause_toggle_gameplay_mode.emit())
 	_pause_debug_btn = _make_pause_btn("AI DEBUG-VY", func() -> void: pause_toggle_debug.emit())
 	_pause_home_ai_btn = _make_pause_btn("HEMMA AI", func() -> void: pause_cycle_home_ai_diff.emit())
 	_pause_away_ai_btn = _make_pause_btn("BORTA AI", func() -> void: pause_cycle_away_ai_diff.emit())
@@ -279,7 +282,7 @@ func _build_hud() -> void:
 	)
 	var restart_btn := _make_pause_btn("STARTA OM MATCH", func() -> void: pause_restart.emit())
 	var quit_btn := _make_pause_btn("TILL HUVUDMENYN", func() -> void: pause_quit.emit())
-	for b in [_pause_resume_btn, _pause_cam_btn, _pause_diff_btn, _pause_debug_btn, _pause_home_ai_btn, _pause_away_ai_btn, _pause_speed_btn, _pause_controls_btn, restart_btn, quit_btn]:
+	for b in [_pause_resume_btn, _pause_cam_btn, _pause_diff_btn, _pause_mode_btn, _pause_debug_btn, _pause_home_ai_btn, _pause_away_ai_btn, _pause_speed_btn, _pause_controls_btn, restart_btn, quit_btn]:
 		pvb.add_child(b)
 
 	_pause_controls_wrap = PanelContainer.new()
@@ -337,7 +340,7 @@ func _build_hud() -> void:
 func _make_pause_btn(txt: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = txt
-	b.custom_minimum_size = Vector2(380, 48)
+	b.custom_minimum_size = Vector2(380, 42)
 	b.add_theme_font_override("font", _font_big)
 	b.add_theme_font_size_override("font_size", 22)
 	b.pressed.connect(cb)
@@ -463,7 +466,9 @@ func refresh_pause_labels(sim_speed: float = -1.0) -> void:
 	_pause_cam_btn.text = "KAMERA: " + ("SIDOVY" if GameState.camera_view == GameState.CameraView.WIDTH else "LÄNGDVY")
 	var d_names := ["NYBÖRJARE", "ORIGINAL", "ELITSERIEN"]
 	_pause_diff_btn.text = "NIVÅ: " + d_names[clampi(int(GameState.difficulty), 0, 2)]
+	_pause_mode_btn.text = "SPELKÄNSLA: " + ("CLASSIC (1997)" if GameState.is_classic_mode() else "ENHANCED")
 	_pause_debug_btn.text = "AI DEBUG-VY: " + ("PÅ" if GameState.debug_ai_overlay else "AV")
+	_pause_debug_btn.visible = GameState.debug_mode_enabled
 	_pause_diff_btn.visible = not _is_ai_vs_ai
 	_pause_home_ai_btn.visible = _is_ai_vs_ai
 	_pause_away_ai_btn.visible = _is_ai_vs_ai
