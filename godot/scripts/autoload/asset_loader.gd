@@ -150,7 +150,7 @@ func load_font(font_name: String) -> Font:
 		return _font_cache[norm]
 	var full: String = resolve_path(norm)
 	if full.is_empty():
-		return null
+		return ThemeDB.fallback_font
 	if assets_root == "res://assets" and ResourceLoader.exists(full):
 		var fres: Font = load(full)
 		if fres != null:
@@ -160,7 +160,7 @@ func load_font(font_name: String) -> Font:
 	var abs_path: String = ProjectSettings.globalize_path(full)
 	if not FileAccess.file_exists(abs_path):
 		push_warning("AssetLoader: Missing font " + abs_path)
-		return null
+		return ThemeDB.fallback_font
 
 	var ff := FontFile.new()
 	var err: Error = ff.load_bitmap_font(abs_path)
@@ -174,7 +174,7 @@ func load_font(font_name: String) -> Font:
 		_font_cache[norm] = manual
 		return manual
 	push_warning("AssetLoader: Failed to load bitmap font " + abs_path)
-	return null
+	return ThemeDB.fallback_font
 
 
 func _load_bmfont_manual(fnt_abs_path: String) -> FontFile:

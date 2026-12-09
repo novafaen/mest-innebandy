@@ -627,10 +627,11 @@ static func build_keeper_kit_meshes(kit: Dictionary) -> Dictionary:
 
 
 static func make_ui_texture(rel_path: String) -> Texture2D:
-	if rel_path == "ui/menuback.png":
-		return _make_bg_texture(false)
-	if rel_path == "ui/playoff.png":
-		return _make_bg_texture(true)
+	if rel_path == "ui/menuback.png" or rel_path == "ui/playoff.png":
+		var bg_tex: Texture2D = _load_bundled_bg_texture()
+		if bg_tex != null:
+			return bg_tex
+		return _make_bg_texture(rel_path == "ui/playoff.png")
 	if rel_path == "ui/bollani2_alpha.png":
 		return _make_ball_anim_texture()
 	if rel_path == "ui/domare_alpha.png":
@@ -639,6 +640,20 @@ static func make_ui_texture(rel_path: String) -> Texture2D:
 		var tid: String = rel_path.get_file().get_basename()
 		return _make_team_logo_texture(tid)
 	return _make_bg_texture(false)
+
+
+static func _load_bundled_bg_texture() -> Texture2D:
+	const BG_RES_PATH := "res://resources/ui/mest_menuback.png"
+	if ResourceLoader.exists(BG_RES_PATH):
+		var res_tex: Texture2D = load(BG_RES_PATH)
+		if res_tex != null:
+			return res_tex
+	var abs_path: String = ProjectSettings.globalize_path(BG_RES_PATH)
+	if FileAccess.file_exists(abs_path):
+		var img := Image.load_from_file(abs_path)
+		if img != null and not img.is_empty():
+			return ImageTexture.create_from_image(img)
+	return null
 
 
 static func _make_bg_texture(is_playoff: bool) -> ImageTexture:
