@@ -193,9 +193,10 @@ func _on_ball_out_of_play(pos: Vector3) -> void:
 		return
 	BugReporter.log_event("ball", "out_of_play", {"pos": [snappedf(pos.x, 0.01), snappedf(pos.y, 0.01), snappedf(pos.z, 0.01)]})
 	AudioManager.play_sfx("whist", -2.0)
-	# CLASSIC-APPROX: the original restarts at the spot where the ball left (faceoff_ball_dx/dz,
-	# 0x4120B9); our faceoff is always at centre.
-	_setup_faceoff(false)
+	# Restart where the ball left play (0x4120B9 stores the spot, 0x40BFD6 clamps it).
+	# CLASSIC-APPROX: the original resumes when the taker plays the ball (0x40E473/0x40EF31);
+	# we use our timed faceoff drop.
+	_setup_faceoff(false, ClassicRules.faceoff_spot(pos))
 
 
 func _is_ai_vs_ai() -> bool:
@@ -370,9 +371,9 @@ func _on_keeper_outlet_thrown(keeper: Goalkeeper, target_mate: FieldPlayer) -> v
 			})
 
 
-func _setup_faceoff(play_intro_comm: bool = false) -> void:
+func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO) -> void:
 	_phase = MatchPhase.FACEOFF
-	_phase_timer = 1.4
+	_phase_timer = ClassicRules.FACEOFF_DELAY
 	_p1_keeper_ctrl = false
 	_p2_keeper_ctrl = false
 	_cpu_shoot_delay = [0.0, 0.0]
@@ -382,25 +383,33 @@ func _setup_faceoff(play_intro_comm: bool = false) -> void:
 	_p2_charging = false
 	_p2_charge = 0.0
 	_ball.reset_center()
+	_ball.position.x = spot.x
+	_ball.position.z = spot.z
 	_home_keeper.reset_crease()
 	_away_keeper.reset_crease()
 
 	# Place players around center circle for clean faceoff
 	var face_home := [Vector3(-3.0, 0.0, -7.5), Vector3(3.0, 0.0, -7.5), Vector3(0.0, 0.0, -0.9), Vector3(-4.2, 0.0, -1.8), Vector3(4.2, 0.0, -1.8)]
 	for i in range(5):
-		_home_players[i].position = face_home[i]
+		# CLASSIC-APPROX: where the original lines players up for an off-centre restart is
+		# not decoded; we shift the centre formation to the spot.
+		_home_players[i].position = face_home[i] + Vector3(spot.x, 0.0, spot.z)
 		_home_players[i].vel = Vector3.ZERO
 		_home_players[i].facing_dir = Vector3(0.0, 0.0, 1.0)
 		_home_players[i].celebrate_timer = 0.0
 		_home_players[i].ai_tackle_timer = 0.0
 		_home_players[i].possession_shield_timer = 0.0
 
-		_away_players[i].position = Vector3(-face_home[i].x, 0.0, -face_home[i].z)
+		_away_players[i].position = Vector3(-face_home[i].x, 0.0, -face_home[i].z) + Vector3(spot.x, 0.0, spot.z)
 		_away_players[i].vel = Vector3.ZERO
 		_away_players[i].facing_dir = Vector3(0.0, 0.0, -1.0)
 		_away_players[i].celebrate_timer = 0.0
 		_away_players[i].ai_tackle_timer = 0.0
 		_away_players[i].possession_shield_timer = 0.0
+
+	for fp in _home_players + _away_players:
+		fp.clamp_to_rink()
+		fp.cpu_btn = -1
 
 	if not _is_ai_vs_ai():
 		_set_p1_controlled(_home_players[2])

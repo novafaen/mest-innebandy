@@ -1,8 +1,9 @@
 extends RefCounted
 
-const RINK_HALF_X: float = 9.65
-const RINK_HALF_Z: float = 19.65
-const CORNER_R: float = 2.4
+# Same as the original FIELD model's inner boards (inre_band): 20 x 40, 1 m corner radius.
+const RINK_HALF_X: float = 10.0
+const RINK_HALF_Z: float = 20.0
+const CORNER_R: float = 1.0
 const BALL_R: float = 0.11
 const GOAL_Z: float = 16.53
 const GOAL_BACK_Z: float = 17.18

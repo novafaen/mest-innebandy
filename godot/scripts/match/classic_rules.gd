@@ -58,9 +58,26 @@ static func damp_horizontal_speed(speed: float, dt: float) -> float:
 ## Vertical velocity after one step. 0x412816: vy = 0.995 * (vy - 0.25) per 0.025 s tick,
 ## then clamped to [-5, 5]. Applied unless the ball rests exactly on the floor.
 static func step_vertical_velocity(vy: float, dt: float) -> float:
-	var ticks: float = dt / TICK
-	vy = (vy - 10.0 * dt) * pow(0.995, ticks)
+	# 0x412816: each call does vy = 0.995 * (vy - 0.25), clamp [-5, 5]. Unlike the position
+	# update (0x411DB1, scaled by arg) this ignores arg, and the main loop (0x40A88A) makes
+	# floor(T)+1 calls per rendered frame (T = frame ms * 0.04, 0x416E40). Gravity therefore
+	# depended on the 1997 frame rate. Closed form of n calls: fixed point -49.75.
+	var n: float = vertical_calls_per_second() * dt
+	vy = clampf(vy, -MAX_BALL_VY, MAX_BALL_VY)
+	vy = VY_FIXED_POINT + (vy - VY_FIXED_POINT) * pow(0.995, n)
 	return clampf(vy, -MAX_BALL_VY, MAX_BALL_VY)
+
+
+const VY_FIXED_POINT: float = -0.24875 / 0.005  # v = 0.995 * (v - 0.25)
+## CLASSIC-APPROX: the original had no frame limiter, so the reference frame rate cannot be
+## read from the exe. Any rate in 20..39 fps gives 2 calls per frame; 30 fps -> 60 calls/s,
+## i.e. ~15 m/s^2 effective gravity (vs 10 at one call per tick).
+const REFERENCE_FPS: float = 30.0
+
+
+static func vertical_calls_per_second() -> float:
+	var ticks_per_frame: float = (1.0 / TICK) / REFERENCE_FPS
+	return REFERENCE_FPS * (floorf(ticks_per_frame) + 1.0)
 
 
 ## Floor bounce, 0x412769..0x4127ED: vy *= -0.7, then |vy| < 0.6 -> 0.
@@ -69,12 +86,47 @@ static func floor_bounce_vy(vy: float) -> float:
 	return 0.0 if absf(nv) < 0.6 else nv
 
 
-## Ball hitting the boards while high goes out of play (faceoff).
-## Sides 0x411E68 and +z end 0x411F9A: y > 0.6 and y - 0.5 > rand.
-## (The -z end at 0x41203A uses "y > 0.7 always out" — an asymmetry in the original;
-## we use the probabilistic rule on all boards.) CLASSIC-APPROX for the -z end only.
-static func ball_goes_over_boards(our_y: float) -> bool:
+## --- Rink and goal geometry (physics, ball centre) ---
+## The boards bound the ball centre at +-rink_width/2, +-rink_length/2 (0x411E4B..0x41209F,
+## rink 20 x 40 set at 0x40D382): a plain rectangle, the ball is clamped to the bound and the
+## normal velocity multiplied by -0.7.
+const RINK_HALF_X: float = 10.0
+const RINK_HALF_Z: float = 20.0
+const BOARD_RESTITUTION: float = 0.7
+## Goal table 0x43D290 (per end: post x, post x, back z, goal line z).
+const POST_X: float = 0.74
+const GOAL_LINE_Z: float = 16.5
+const GOAL_BACK_Z: float = 17.04
+
+
+## Restart spot after the ball left play, 0x40BFD6..0x40C151 (applied when the dead-ball
+## timer 0x45F840 reaches 1.4 s, 0x40BF65): clamp to |x| <= rink_width/2 - 1.5 and
+## |z| <= goal line, then push out to 5.5 m from either goal centre (0, +-16.5).
+## After a goal / period start (match_phase 3) the restart is at centre instead.
+const FACEOFF_DELAY: float = 1.4
+const FACEOFF_GOAL_CLEARANCE: float = 5.5
+
+
+static func faceoff_spot(out_pos: Vector3) -> Vector3:
+	var x: float = clampf(out_pos.x, -(RINK_HALF_X - 1.5), RINK_HALF_X - 1.5)
+	var z: float = clampf(out_pos.z, -GOAL_LINE_Z, GOAL_LINE_Z)
+	for gz in [GOAL_LINE_Z, -GOAL_LINE_Z]:
+		var d := Vector2(x, z - gz)
+		if d.length() < FACEOFF_GOAL_CLEARANCE:
+			var a: float = atan2(d.y, d.x)
+			x = cos(a) * FACEOFF_GOAL_CLEARANCE
+			z = gz + sin(a) * FACEOFF_GOAL_CLEARANCE
+			break
+	return Vector3(x, 0.0, z)
+
+
+## Ball hitting the boards while high goes out of play (faceoff at that spot).
+## Sides 0x411E68/0x411EDE and +z end 0x411F9A: y > 0.6 and y - 0.5 > rand.
+## The -z end (0x41203A) is "y > 0.7 always out" — an asymmetry in the original, kept.
+static func ball_goes_over_boards(our_y: float, minus_z_end: bool) -> bool:
 	var y: float = our_y + BALL_Y_OFFSET
+	if minus_z_end:
+		return y > 0.7
 	return y > 0.6 and (y - 0.5) > randf()
 
 

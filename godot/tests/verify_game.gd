@@ -183,6 +183,12 @@ func _run_verification(label: String, expect_original_audio: bool) -> void:
 ## stepped synchronously (independent of frame timing), and a short Classic AI-vs-AI match.
 func _run_classic_checks() -> void:
 	print("=== Gameplay mode: classic ===")
+	_out_dir = _out_root.path_join("classic")
+	if _can_capture:
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_out_dir))
+	var fs: Vector3 = ClassicRules.faceoff_spot(Vector3(2.0, 0.0, 19.0))
+	_assert(is_equal_approx(fs.distance_to(Vector3(0.0, 0.0, 16.5)), 5.5) and absf(fs.x) <= 8.5,
+		"[classic] faceoff spot clamped and 5.5 m from goal (%s)" % str(fs))
 	var prev_gameplay: GameState.GameplayMode = GameState.gameplay_mode
 	var prev_game_mode: GameState.GameMode = GameState.game_mode
 	GameState.gameplay_mode = GameState.GameplayMode.CLASSIC
@@ -220,13 +226,42 @@ func _run_classic_checks() -> void:
 	_assert(Vector2(ball.vel.x, ball.vel.z).length() == 0.0, "[classic] rolling ball stops (friction)")
 
 	# Ceiling at original y = 1.0 (0x411DE2).
-	ball.position = Vector3(0.0, 0.0, 0.0)
+	ball.position = Vector3(0.0, 0.6, 0.0)
 	ball.release_with_velocity(Vector3(0.0, 5.0, 1.0), null, false)
 	var max_y: float = 0.0
 	for _i in range(120):
 		ball.step_physics(1.0 / 60.0)
 		max_y = maxf(max_y, ball.position.y)
 	_assert(max_y <= ClassicRules.BALL_CEILING_Y + 0.0001, "[classic] ball height capped (max %.3f)" % max_y)
+
+	# Boards: plain 20 x 40 rectangle on the ball centre, clamp + vx * -0.7 (0x411F68).
+	ball.position = Vector3(9.95, 0.0, 5.0)
+	ball.release_with_velocity(Vector3(6.0, 0.0, 0.0), null, false)
+	for _i in range(4):
+		ball.step_physics(1.0 / 60.0)
+	_assert(ball.position.x <= 10.0 and ball.vel.x < 0.0, "[classic] side board bounce at x=10")
+	# -z end: any ball above y=0.7 goes out of play (0x41203A, no random roll).
+	var outs: Array = []
+	var on_out := func(pos: Vector3) -> void: outs.append(pos)
+	ball.ball_out_of_play.connect(on_out)
+	ball.position = Vector3(0.0, 0.8, -19.95)
+	ball.release_with_velocity(Vector3(0.0, 0.0, -8.0), null, false)
+	ball.step_physics(1.0 / 60.0)
+	ball.ball_out_of_play.disconnect(on_out)
+	_assert(outs.size() == 1, "[classic] high ball over the -z end board goes out of play")
+	# Goal: crossing z=16.5 just inside the 0.74 post scores, just outside does not.
+	var goals: Array = []
+	var on_goal := func(team: int, _top: bool) -> void: goals.append(team)
+	ball.goal_scored.connect(on_goal)
+	for x in [0.70, 0.78]:
+		ball.goal_locked = false
+		ball.position = Vector3(x, 0.0, 16.4)
+		ball.release_with_velocity(Vector3(0.0, 0.0, 12.0), null, true)
+		for _i in range(3):
+			ball.step_physics(1.0 / 60.0)
+	ball.goal_scored.disconnect(on_goal)
+	ball.goal_locked = false
+	_assert(goals == [0], "[classic] goal between posts at x=0.70, miss at x=0.78 (got %s)" % str(goals))
 
 	# Short live AI-vs-AI match: ball speed must never exceed the 19.6 m/s cap.
 	match_node._setup_faceoff(false)

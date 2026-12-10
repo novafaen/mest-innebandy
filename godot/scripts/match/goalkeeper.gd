@@ -233,8 +233,8 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 
 ## Classic (1997) keeper: positioning 0x40F1B6 / 0x410729, save roll 0x41154C.
 func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy: bool) -> void:
-	var goal_z: float = -FloorballBall.GOAL_Z if team_side == 0 else FloorballBall.GOAL_Z
-	var target_x: float = ClassicRules.keeper_target_x(ball.position, goal_z, FloorballBall.GOAL_HALF_W)
+	var goal_z: float = -ClassicRules.GOAL_LINE_Z if team_side == 0 else ClassicRules.GOAL_LINE_Z
+	var target_x: float = ClassicRules.keeper_target_x(ball.position, goal_z, ClassicRules.POST_X)
 	ai_target_x = target_x
 	# CLASSIC-APPROX: the lateral shuffle speed is not decoded yet; reuse our reaction speed.
 	var react_speed: float = 3.1 if is_cpu_easy else (4.2 + skill * 1.1)

@@ -5,9 +5,10 @@ signal goal_scored(scoring_team: int, was_top_corner: bool)
 signal shot_saved_by_keeper(keeper_team: int)
 signal ball_out_of_play(pos: Vector3)
 
-const RINK_HALF_X: float = 9.65
-const RINK_HALF_Z: float = 19.65
-const CORNER_R: float = 2.4
+# Inner board face of the original FIELD model (inre_band): 20 x 40 with 1 m corner radius.
+const RINK_HALF_X: float = 10.0
+const RINK_HALF_Z: float = 20.0
+const CORNER_R: float = 1.0
 const BALL_R: float = 0.11
 
 const GOAL_Z: float = 16.53
@@ -171,7 +172,46 @@ func _sync_shadow() -> void:
 		_shadow_mesh.scale = Vector3(s, 1.0, s)
 
 
+## Classic boards, 0x411E4B..0x41211C: only for a free ball during play.
+func _collide_classic_boards() -> void:
+	var hx: float = ClassicRules.RINK_HALF_X
+	var hz: float = ClassicRules.RINK_HALF_Z
+	var rest: float = ClassicRules.BOARD_RESTITUTION
+	var out: bool = false
+	var bounced: bool = false
+	if absf(position.x) > hx:
+		if ClassicRules.ball_goes_over_boards(position.y, false):
+			out = true
+		else:
+			position.x = signf(position.x) * hx
+			vel.x = -vel.x * rest
+			bounced = true
+	if position.z > hz:
+		if ClassicRules.ball_goes_over_boards(position.y, false):
+			out = true
+		else:
+			position.z = hz
+			vel.z = -vel.z * rest
+			bounced = true
+	elif position.z < -hz:
+		if ClassicRules.ball_goes_over_boards(position.y, true):
+			out = true
+		else:
+			position.z = -hz
+			vel.z = -vel.z * rest
+			bounced = true
+	if out:
+		ball_out_of_play.emit(position)
+	if bounced:
+		is_shot_in_flight = false
+		if vel.length() > 2.2:
+			AudioManager.play_sfx("bounce", -5.0, randf_range(0.95, 1.05))
+
+
 func _collide_rink_boards() -> void:
+	if GameState.is_classic_mode() and owner_player == null:
+		_collide_classic_boards()
+		return
 	var inner_x: float = RINK_HALF_X - CORNER_R
 	var inner_z: float = RINK_HALF_Z - CORNER_R
 	var rest: float = 0.70 if GameState.is_classic_mode() else 0.68
@@ -219,10 +259,6 @@ func _collide_rink_boards() -> void:
 
 	if bounced:
 		is_shot_in_flight = false
-		# CLASSIC-APPROX: board geometry is ours (rounded corners, 19.3 x 39.3) — the original
-		# is a plain 20 x 40 rectangle. Restitution 0.7 and out-of-play rule are verified.
-		if GameState.is_classic_mode() and owner_player == null and ClassicRules.ball_goes_over_boards(position.y):
-			ball_out_of_play.emit(position)
 		if vel.length() > 6.0:
 			var now: float = Time.get_ticks_msec() / 1000.0
 			if now - _last_board_log_t > 0.25:
@@ -238,10 +274,14 @@ func _collide_rink_boards() -> void:
 func _check_goal_collisions(prev_pos: Vector3) -> void:
 	# Away defends Z = +16.53 (Home team 0 scores when ball enters +16.53 from Z < 16.53)
 	# Home defends Z = -16.53 (Away team 1 scores when ball enters -16.53 from Z > -16.53)
+	var is_classic: bool = GameState.is_classic_mode()
+	# Classic uses the physics goal table (0x43D290) on the ball centre; Enhanced the model.
+	var half_w: float = ClassicRules.POST_X if is_classic else GOAL_HALF_W
+	var pad: float = 0.0 if is_classic else BALL_R
 	for defending_team in [0, 1]:
 		var sgn: float = -1.0 if defending_team == 0 else 1.0
-		var front_z: float = sgn * GOAL_Z
-		var back_z: float = sgn * GOAL_BACK_Z
+		var front_z: float = sgn * (ClassicRules.GOAL_LINE_Z if is_classic else GOAL_Z)
+		var back_z: float = sgn * (ClassicRules.GOAL_BACK_Z if is_classic else GOAL_BACK_Z)
 
 		# Check crossing front goal plane from front toward goal
 		var crossed_front: bool = (
@@ -249,7 +289,15 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 			or (sgn < 0.0 and prev_pos.z >= front_z and position.z < front_z)
 		)
 		if crossed_front:
-			if absf(position.x) < GOAL_HALF_W - 0.04 and position.y < GOAL_H - 0.04:
+			var scored: bool
+			if is_classic:
+				# 0x41227B: the segment prev -> now must cross the line between the posts
+				# (no height check; the ball never rises above 1.0).
+				var t: float = (front_z - prev_pos.z) / (position.z - prev_pos.z)
+				scored = absf(lerpf(prev_pos.x, position.x, t)) < half_w
+			else:
+				scored = absf(position.x) < GOAL_HALF_W - 0.04 and position.y < GOAL_H - 0.04
+			if scored:
 				var scoring_team: int = 1 if defending_team == 0 else 0
 				var top_corner: bool = position.y > 0.65 or absf(position.x) > 0.45
 				goal_locked = true
@@ -281,15 +329,15 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 		# Exterior cage collision (sides & back of net so ball can go behind the goal!)
 		# The front face is open: the zone starts exactly at the goal line, otherwise a
 		# shot landing within BALL_R in front of the line gets teleported behind the net.
-		var far_z: float = back_z + sgn * BALL_R
+		var far_z: float = back_z + sgn * pad
 		var min_z: float = minf(front_z, far_z)
 		var max_z: float = maxf(front_z, far_z)
-		if position.z >= min_z and position.z <= max_z and absf(position.x) <= GOAL_HALF_W + BALL_R and position.y <= GOAL_H + BALL_R:
+		if position.z >= min_z and position.z <= max_z and absf(position.x) <= half_w + pad and position.y <= GOAL_H + pad:
 			# Push out along shallowest axis (back or side)
-			var dx_side: float = (GOAL_HALF_W + BALL_R) - absf(position.x)
-			var dz_back: float = absf(position.z - (back_z + sgn * BALL_R))
+			var dx_side: float = (half_w + pad) - absf(position.x)
+			var dz_back: float = absf(position.z - (back_z + sgn * pad))
 			if dz_back < dx_side:
-				position.z = back_z + sgn * (BALL_R + 0.02)
+				position.z = back_z + sgn * (pad + 0.02)
 				if GameState.is_classic_mode():
 					vel.z = -vel.z * 0.10
 					vel.x *= 0.25
@@ -297,7 +345,7 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 					vel.z = -vel.z * 0.5
 			else:
 				var sx: float = 1.0 if position.x >= 0.0 else -1.0
-				position.x = sx * (GOAL_HALF_W + BALL_R + 0.02)
+				position.x = sx * (half_w + pad + 0.02)
 				if GameState.is_classic_mode():
 					vel.x = -vel.x * 0.10
 					vel.z *= 0.25
