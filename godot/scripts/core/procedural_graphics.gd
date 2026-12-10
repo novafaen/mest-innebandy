@@ -644,7 +644,7 @@ static func make_ui_texture(rel_path: String) -> Texture2D:
 
 
 static func _load_bundled_bg_texture() -> Texture2D:
-	const BG_RES_PATH := "res://resources/ui/mest_menuback.png"
+	const BG_RES_PATH := "res://resources/ui/mest_menuback.jpg"
 	if ResourceLoader.exists(BG_RES_PATH):
 		var res_tex: Texture2D = load(BG_RES_PATH)
 		if res_tex != null:
