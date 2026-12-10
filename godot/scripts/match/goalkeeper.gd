@@ -245,7 +245,8 @@ func _step_classic_holding(delta: float, ball: FloorballBall, teammates: Array, 
 	_classic_hold_t += delta
 	vel.x = move_toward(vel.x, ClassicRules.keeper_wanted_vx(classic_stats, -position.x), ClassicRules.acceleration(classic_stats) * delta)
 	position.x = clampf(position.x + vel.x * delta, -ClassicRules.KEEPER_BOUND_X, ClassicRules.KEEPER_BOUND_X)
-	var opps: Array = opponents.duplicate()
+	var opps: Array = []  # untyped copy: opponents may be Array[FieldPlayer]
+	opps.append_array(opponents)
 	if opponent_keeper != null:
 		opps.append(opponent_keeper)
 	var threat: Array = ClassicRules.build_threat_table(position, opps)

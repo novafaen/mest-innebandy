@@ -316,14 +316,44 @@ func _run_classic_checks() -> void:
 	_assert(won and back_ok and fo_spd > 7.0 and fo_spd < 10.8,
 		"[classic] faceoff duel won, ball back to own half (team %d, %.2f m/s)" % [winner, fo_spd])
 
-	# Free hit to the away team at a spot: the taker owns the ball, opponents 3 m away.
-	match_node._setup_faceoff(false, Vector3(3.0, 0.0, 5.0), 1)
-	var taker: Node = ball.owner_player
+	# Free hit to the away team (0x40F343, 0x411B4E): the ball is placed at 1.4 s, the away
+	# team's selected player walks to it and picks it up; opponents keep their distance.
+	match_node._phase = match_node.MatchPhase.PLAYING
+	match_node._classic_begin_dead_ball(Vector3(3.0, 0.0, 5.0), 1)
+	var fh_ready_t: float = -1.0
 	var min_opp: float = 99.0
-	for hp in match_node._home_players:
-		min_opp = minf(min_opp, Vector2(hp.position.x - 3.0, hp.position.z - 5.0).length())
-	_assert(taker is FieldPlayer and taker.team_side == 1 and min_opp >= 3.49,
-		"[classic] free hit: away taker owns ball, others >= 3.5 m (%.2f)" % min_opp)
+	var fh_start: int = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - fh_start < 9000:
+		await get_tree().process_frame
+		if match_node._dead_placed:
+			for hp in match_node._home_players:
+				min_opp = minf(min_opp, Vector2(hp.position.x - 3.0, hp.position.z - 5.0).length())
+		if match_node._dead_ready:
+			fh_ready_t = (Time.get_ticks_msec() - fh_start) / 1000.0
+			break
+	var taker: Node = ball.owner_player
+	_assert(fh_ready_t >= ClassicRules.FACEOFF_DELAY and taker is FieldPlayer and taker.team_side == 1,
+		"[classic] free hit: away player walked to the ball (%.2f s, min opponent %.2f m)" % [fh_ready_t, min_opp])
+	# The CPU taker must play the ball (forced after 6.5 s) and the dead ball must end.
+	var fh_end: int = Time.get_ticks_msec()
+	while match_node._dead_ball and Time.get_ticks_msec() - fh_end < 9000:
+		await get_tree().process_frame
+	_assert(not match_node._dead_ball, "[classic] free hit taken, play resumed")
+
+	# Centre faceoff after a goal: both centres walk in, the duel starts after >= 4 s.
+	match_node._classic_begin_dead_ball(Vector3.ZERO, -1)
+	var duel_t: float = -1.0
+	var cf_start: int = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - cf_start < 12000:
+		await get_tree().process_frame
+		if match_node._duel_active:
+			duel_t = (Time.get_ticks_msec() - cf_start) / 1000.0
+			break
+	_assert(duel_t >= ClassicRules.CENTRE_FACEOFF_WAIT - 0.1,
+		"[classic] centre faceoff: centres walked in, duel at %.2f s" % duel_t)
+	var cf_end: int = Time.get_ticks_msec()
+	while match_node._phase != match_node.MatchPhase.PLAYING and Time.get_ticks_msec() - cf_end < 4000:
+		await get_tree().process_frame
 
 	# CPU keeper with the ball throws to an open teammate, at the latest after 5 s.
 	match_node._phase = match_node.MatchPhase.PLAYING

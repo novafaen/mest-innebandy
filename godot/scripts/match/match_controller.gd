@@ -74,7 +74,18 @@ var _duel_whistled: bool = false
 var _duel_t: float = 0.0
 var _duel_cpu_at: Array[float] = [-1.0, -1.0]
 var _duel_pressed: Array[bool] = [false, false]
-var _free_hit_team: int = -1
+## Classic dead ball (0x45E28C): restarts are walked, not teleported. Timer 0x45F840 counts
+## up; the ball is placed at 1.4 s (0x40BF65); a centre faceoff (0x45F870 == 3, restart team
+## -1) starts once the timer is >= 4 s and both selected players are within 1 m of the ball
+## (0x40C1A3); a free hit is ready when the restart team picks the ball up (0x411B4E) and
+## resumes when the taker passes or shoots (0x40EF53, 0x40E495).
+var _dead_ball: bool = false
+var _dead_t: float = 0.0
+var _dead_placed: bool = false
+var _dead_ready: bool = false
+var _dead_spot: Vector3 = Vector3.ZERO
+var _restart_team: int = -1
+var _dead_walker: Array = [null, null]
 
 
 func _ready() -> void:
@@ -202,14 +213,17 @@ func _charge_full_time() -> float:
 
 
 func _on_ball_out_of_play(pos: Vector3) -> void:
-	if _phase != MatchPhase.PLAYING:
+	if _phase != MatchPhase.PLAYING or _dead_ball:
 		return
 	BugReporter.log_event("ball", "out_of_play", {"pos": [snappedf(pos.x, 0.01), snappedf(pos.y, 0.01), snappedf(pos.z, 0.01)]})
 	AudioManager.play_sfx("whist", -2.0)
 	# Free hit to the team that did not touch the ball last (0x412111: 1 - 0x45F83C), at the
 	# spot where it left play (0x4120B9, clamped at 0x40BFD6).
 	var team: int = 1 - _ball.last_touch_team if _ball.last_touch_team >= 0 else 0
-	_setup_faceoff(false, ClassicRules.faceoff_spot(pos), team)
+	if GameState.is_classic_mode():
+		_classic_begin_dead_ball(ClassicRules.faceoff_spot(pos), team)
+	else:
+		_setup_faceoff(false, ClassicRules.faceoff_spot(pos))
 
 
 func _is_ai_vs_ai() -> bool:
@@ -384,12 +398,13 @@ func _on_keeper_outlet_thrown(keeper: Goalkeeper, target_mate: FieldPlayer) -> v
 			})
 
 
-func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO, free_hit_team: int = -1) -> void:
+func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO) -> void:
 	_phase = MatchPhase.FACEOFF
 	_phase_timer = ClassicRules.FACEOFF_DELAY
 	var classic: bool = GameState.is_classic_mode()
-	_free_hit_team = free_hit_team if classic else -1
-	_duel_active = classic and _free_hit_team < 0
+	_duel_active = classic
+	_dead_ball = false
+	_dead_walker = [_home_players[2], _away_players[2]]
 	_duel_whistled = false
 	_duel_pressed = [false, false]
 	_duel_cpu_at = [-1.0, -1.0]
@@ -429,8 +444,6 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO,
 	for fp in _home_players + _away_players:
 		fp.clamp_to_rink()
 		fp.cpu_btn = -1
-	if _free_hit_team >= 0:
-		_classic_place_free_hit(spot)
 
 	if not _is_ai_vs_ai():
 		_set_p1_controlled(_home_players[2])
@@ -438,7 +451,7 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO,
 			_set_p2_controlled(_away_players[2])
 
 	var sub_txt: String = "SUDDEN DEATH!" if _sudden_death else "PERIOD %d" % _period
-	_hud.show_banner("FRISLAG!" if _free_hit_team >= 0 else "TEKNING!", sub_txt, 3)
+	_hud.show_banner("TEKNING!", sub_txt, 3)
 	if play_intro_comm:
 		AudioManager.play_commentator("mstart", true)
 	BugReporter.log_event("match", "faceoff_setup", {
@@ -632,12 +645,6 @@ func _process(delta: float) -> void:
 		_classic_step_faceoff_duel(phase_delta)
 		_push_ai_debug_update()
 		return
-	if _phase == MatchPhase.FACEOFF and _free_hit_team >= 0:
-		_phase_timer -= phase_delta
-		if _phase_timer <= 0.0:
-			_classic_start_free_hit()
-		_push_ai_debug_update()
-		return
 	if _phase == MatchPhase.FACEOFF:
 		_phase_timer -= phase_delta
 		if _phase_timer <= 0.0:
@@ -659,6 +666,12 @@ func _process(delta: float) -> void:
 			_hud.hide_banner()
 			if _sudden_death:
 				_finish_match()
+			elif GameState.is_classic_mode():
+				# 0x40BB52: after a goal everyone walks back for a centre faceoff.
+				_phase = MatchPhase.PLAYING
+				_home_keeper.reset_crease()
+				_away_keeper.reset_crease()
+				_classic_begin_dead_ball(Vector3.ZERO, -1)
 			else:
 				_setup_faceoff(false)
 		_push_ai_debug_update()
@@ -754,8 +767,15 @@ func _step_playing_tick(delta: float) -> void:
 			else:
 				_p2_charge = minf(1.0, _p2_charge + delta / _charge_full_time())
 
+	if _dead_ball:
+		_classic_step_dead_ball(delta)
+		if _phase != MatchPhase.PLAYING:
+			return
 	_step_all_players(delta)
-	_ball.step_physics(delta)
+	if _dead_ball and not _dead_placed:
+		_ball.vel = Vector3.ZERO
+	else:
+		_ball.step_physics(delta)
 	_check_loose_ball_pickup()
 
 	var home_diff: GameState.Difficulty = _get_team_difficulty(0)
@@ -770,8 +790,8 @@ func _step_playing_tick(delta: float) -> void:
 	if _p2_keeper_ctrl and _ball.owner_player != _away_keeper:
 		_on_keeper_outlet_thrown(_away_keeper, null)
 
-	# Clock countdown
-	if not _sudden_death:
+	# Clock countdown (Classic: stopped while the ball is dead, 0x40B7AE)
+	if not _sudden_death and not _dead_ball:
 		var prev_sec: int = int(ceilf(_clock))
 		_clock -= delta
 		var cur_sec: int = int(ceilf(_clock))
@@ -962,6 +982,9 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 			return Vector3.ZERO
 	elif fp.cpu_btn >= 0:
 		fp.cpu_btn = -1
+
+	if is_classic_ai and _dead_ball and _ball.owner_player != fp:
+		return _classic_dead_ball_move(fp, side)
 
 	# CPU owns the ball!
 	if _ball.owner_player == fp and is_classic_ai:
@@ -1246,7 +1269,9 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 			AudioManager.play_commentator("pass")
 	else:
 		# Switch to teammate closest to ball (Classic 0x40EF17: closest field player overall,
-		# which may be the current one)
+		# which may be the current one; not during a centre faceoff)
+		if _dead_ball and _restart_team < 0:
+			return
 		var next_fp: FieldPlayer = _find_closest_player(mates, _ball.position, null if GameState.is_classic_mode() else actor)
 		if next_fp != null:
 			BugReporter.log_event("player", "switch_player", {
@@ -1261,6 +1286,8 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 
 
 func _handle_tackle(actor: FieldPlayer, hold: float = -1.0) -> void:
+	if _dead_ball:
+		return
 	if GameState.is_classic_mode() and not actor.classic_stats.is_empty():
 		_classic_tackle(actor, hold if hold >= 0.0 else CLASSIC_HUMAN_TACKLE_HOLD)
 		return
@@ -1413,9 +1440,20 @@ func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, 
 			continue
 		_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(dist), m)
 		return
+	var free_hit: bool = _dead_ball and _dead_ready
+	if free_hit and _dead_t > ClassicRules.CPU_FORCE_PASS_HOLD_T:
+		# 0x40F91E: free-hit taker passes after 6.5 s.
+		# CLASSIC-APPROX: the original picks the last mate its pass loop looked at; we take the nearest.
+		var near: FieldPlayer = _find_closest_player(mates, fp.position, fp)
+		if near != null:
+			_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(fp.position.distance_to(near.position)), near)
+			return
 	var d_goal: float = fp.position.distance_to(goal_pos)
 	var desperate: bool = not _sudden_death and _clock < ClassicRules.CPU_DESPERATION_TIME
-	if absf(fp.position.z) < ClassicRules.GOAL_LINE_Z and (d_goal < ClassicRules.CPU_SHOOT_DIST or desperate):
+	var in_front: bool = absf(fp.position.z) < ClassicRules.GOAL_LINE_Z
+	if (in_front and (d_goal < ClassicRules.CPU_SHOOT_DIST or desperate
+			or (free_hit and _dead_t > ClassicRules.CPU_FORCE_SHOT_HOLD_T))) \
+			or (free_hit and _dead_t > ClassicRules.CPU_FORCE_ANY_HOLD_T):
 		_classic_start_cpu_button(fp, 0, ClassicRules.cpu_shot_hold(d_goal))
 
 
@@ -1485,7 +1523,7 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 					# (0x40E91D: 1 - last touch, which is the tackler after the poke).
 					outcome = "foul"
 					AudioManager.play_sfx("whist", -2.0)
-					_setup_faceoff(false, ClassicRules.faceoff_spot(carrier.position), carrier.team_side)
+					_classic_begin_dead_ball(ClassicRules.faceoff_spot(carrier.position), carrier.team_side)
 	BugReporter.log_event("player", "tackle", {
 		"actor": actor.get_debug_id(),
 		"hit": outcome != "miss",
@@ -1521,7 +1559,108 @@ func _classic_build_avoidance() -> void:
 			var g := Vector3(0.0, 0.0, gz)
 			if near_attack or Vector2(fp.position.x, fp.position.z - gz).length() < ClassicRules.AVOID_GOAL_R:
 				obs.append(g)
+		# 0x410A67: during a restart everyone but the taker steers clear of the ball and
+		# walks at most 1.5 m/s inside 3.5 m.
+		fp.classic_speed_cap = -1.0
+		var is_taker: bool = fp == _dead_walker[fp.team_side] and (_restart_team < 0 or _restart_team == fp.team_side)
+		if _dead_ball and not is_taker \
+				and Vector2(_ball.position.x - fp.position.x, _ball.position.z - fp.position.z).length() < ClassicRules.RESTART_CLEAR_R:
+			obs.append(Vector3(_ball.position.x, 0.0, _ball.position.z))
+			fp.classic_speed_cap = ClassicRules.RESTART_CLEAR_SPEED
 		fp.classic_avoid = obs
+
+
+func _classic_begin_dead_ball(spot: Vector3, team: int) -> void:
+	_dead_ball = true
+	_dead_t = 0.0
+	_dead_placed = false
+	_dead_ready = false
+	_restart_team = team
+	_dead_spot = Vector3(spot.x, 0.0, spot.z) if team >= 0 else Vector3.ZERO
+	_p1_charging = false
+	_p1_charge = 0.0
+	_p2_charging = false
+	_p2_charge = 0.0
+	_cpu_shoot_delay = [0.0, 0.0]
+	_cpu_pass_delay = [0.0, 0.0]
+	if _ball.owner_player is FieldPlayer:
+		_ball.owner_player = null
+	for fp in _home_players + _away_players:
+		fp.cpu_btn = -1
+	for side in range(2):
+		var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
+		if _classic_side_is_human(side):
+			_dead_walker[side] = _p1_ctrl if side == 0 else _p2_ctrl
+		else:
+			# CLASSIC-APPROX: a CPU team keeps its selected player through the dead ball
+			# (auto-switch is off, 0x40FC82); we take the one closest to the spot.
+			_dead_walker[side] = _find_closest_player(mates, _dead_spot)
+	var sub_txt: String = "SUDDEN DEATH!" if _sudden_death else "PERIOD %d" % _period
+	_hud.show_banner("FRISLAG!" if team >= 0 else "TEKNING!", sub_txt, 3)
+	BugReporter.log_event("match", "dead_ball", {"team": team, "spot": [snappedf(_dead_spot.x, 0.01), snappedf(_dead_spot.z, 0.01)]})
+
+
+func _classic_end_dead_ball() -> void:
+	_dead_ball = false
+	_dead_ready = false
+	_hud.hide_banner()
+	BugReporter.log_event("match", "free_hit", {"team": _restart_team})
+
+
+func _classic_step_dead_ball(delta: float) -> void:
+	_dead_t += delta
+	if _dead_ready:
+		if _ball.owner_player == null or not (_ball.owner_player is FieldPlayer) \
+				or (_ball.owner_player as FieldPlayer).team_side != _restart_team:
+			_classic_end_dead_ball()
+		return
+	if not _dead_placed and _dead_t >= ClassicRules.FACEOFF_DELAY:
+		_dead_placed = true
+		_ball.reset_center()
+		_ball.position = Vector3(_dead_spot.x, 0.0, _dead_spot.z)
+		_ball.vel = Vector3.ZERO
+	if _dead_placed and _restart_team < 0 and _dead_t >= ClassicRules.CENTRE_FACEOFF_WAIT:
+		for side in range(2):
+			if _classic_side_is_human(side):
+				_dead_walker[side] = _p1_ctrl if side == 0 else _p2_ctrl
+		var ready: bool = true
+		for side in range(2):
+			var w: FieldPlayer = _dead_walker[side]
+			if w == null or Vector2(w.position.x - _ball.position.x, w.position.z - _ball.position.z).length() >= ClassicRules.CENTRE_FACEOFF_REACH:
+				ready = false
+		if ready:
+			_dead_ball = false
+			_phase = MatchPhase.FACEOFF
+			_duel_active = true
+			_duel_whistled = true
+			_duel_t = 0.0
+			_duel_pressed = [false, false]
+			_duel_cpu_at = [-1.0, -1.0]
+			_hud.hide_banner()
+			AudioManager.play_sfx("whist", -2.0)
+			BugReporter.log_event("match", "faceoff_whistle", {"period": _period})
+
+
+## CPU movement while the ball is dead (0x40F343..0x40F483): the selected player of the
+## restart team (both teams at a centre faceoff) walks to the spot, at a centre faceoff to
+## z = -0.5 / +0.5 and turns to face the opponent within 0.3 m; everyone else takes the
+## formation spot.
+func _classic_dead_ball_move(fp: FieldPlayer, side: int) -> Vector3:
+	if fp == _dead_walker[side] and (_restart_team < 0 or _restart_team == side):
+		var target: Vector3 = _dead_spot
+		if _restart_team < 0:
+			target.z = float(side) - 0.5
+		var to_t := Vector3(target.x - fp.position.x, 0.0, target.z - fp.position.z)
+		var m: float = ClassicRules.offball_speed_factor(to_t.length())
+		if m <= 0.0:
+			if _restart_team < 0:
+				fp.facing_dir = Vector3(0.0, 0.0, 1.0 if side == 0 else -1.0)
+				fp.position.z = target.z
+			fp.set_ai_state("RESTART_SET", target)
+			return Vector3.ZERO
+		fp.set_ai_state("RESTART_WALK", target)
+		return to_t.normalized() * m
+	return _classic_offball_move(fp, side, -1)
 
 
 func _classic_side_is_human(side: int) -> bool:
@@ -1550,7 +1689,7 @@ func _classic_step_faceoff_duel(delta: float) -> void:
 	for side in range(2):
 		if _classic_side_is_human(side):
 			continue
-		var centre: FieldPlayer = (_home_players if side == 0 else _away_players)[2]
+		var centre: FieldPlayer = _dead_walker[side] if _dead_walker[side] != null else (_home_players if side == 0 else _away_players)[2]
 		if _duel_cpu_at[side] < 0.0:
 			_duel_cpu_at[side] = _duel_t + ClassicRules.cpu_faceoff_reaction(centre.classic_stats)
 		if _duel_t >= _duel_cpu_at[side]:
@@ -1567,7 +1706,7 @@ func _classic_step_faceoff_duel(delta: float) -> void:
 
 
 func _classic_win_faceoff(side: int) -> void:
-	var centre: FieldPlayer = (_home_players if side == 0 else _away_players)[2]
+	var centre: FieldPlayer = _dead_walker[side] if _dead_walker[side] != null else (_home_players if side == 0 else _away_players)[2]
 	var own_dir: float = -1.0 if side == 0 else 1.0
 	var heading: float = (PI if side == 0 else 0.0) + ClassicRules.faceoff_win_heading_offset()
 	var spd: float = ClassicRules.faceoff_win_speed()
@@ -1579,51 +1718,14 @@ func _classic_win_faceoff(side: int) -> void:
 	BugReporter.log_event("match", "faceoff_won", {"team": side, "t": snappedf(_duel_t, 0.01)})
 
 
-## Free hit: the restart team's nearest player takes the ball at the spot.
-## CLASSIC-APPROX: in the original the taker walks to the free ball and play resumes when
-## he shoots or passes (0x40F370, 0x40E473, 0x40EF31), while the others steer clear of the
-## ball (3.5 m, 0x410A67). We hand him the ball and move the others out to 3.5 m.
-func _classic_place_free_hit(spot: Vector3) -> void:
-	var mates: Array[FieldPlayer] = _home_players if _free_hit_team == 0 else _away_players
-	var opps: Array[FieldPlayer] = _away_players if _free_hit_team == 0 else _home_players
-	var taker: FieldPlayer = mates[0]
-	for m in mates:
-		if m.position.distance_to(spot) < taker.position.distance_to(spot):
-			taker = m
-	var attack: Vector3 = Vector3(0.0, 0.0, 1.0 if _free_hit_team == 0 else -1.0)
-	taker.position = spot - attack * 0.5
-	taker.facing_dir = attack
-	taker.clamp_to_rink()
-	# 0x410A67: everyone but the taker keeps 3.5 m from the ball during the restart.
-	for o in _home_players + _away_players:
-		if o == taker:
-			continue
-		var d := Vector3(o.position.x - spot.x, 0.0, o.position.z - spot.z)
-		if d.length() < ClassicRules.RESTART_CLEAR_R:
-			o.position = spot + (d.normalized() if d.length() > 0.05 else -attack) * ClassicRules.RESTART_CLEAR_R
-			o.clamp_to_rink()
-	_ball.position = Vector3(spot.x, 0.0, spot.z)
-	_ball.owner_player = taker
-	_ball.last_touch_player = taker
-	_ball.last_touch_team = _free_hit_team
-	if _free_hit_team == 0 and not _is_ai_vs_ai():
-		_set_p1_controlled(taker)
-	elif _free_hit_team == 1 and GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
-		_set_p2_controlled(taker)
-
-
-func _classic_start_free_hit() -> void:
-	_hud.hide_banner()
-	AudioManager.play_sfx("whist", -2.0)
-	_phase = MatchPhase.PLAYING
-	BugReporter.log_event("match", "free_hit", {"team": _free_hit_team})
-	_free_hit_team = -1
-
-
 ## Ball reception for field players, 0x411420..0x411B0B (keepers roll in Goalkeeper).
 func _classic_check_reception() -> void:
+	if _dead_ball and (not _dead_placed or _restart_team < 0):
+		return
 	var candidates: Array = []
 	for fp in _home_players + _away_players:
+		if _dead_ball and fp.team_side != _restart_team:
+			continue
 		if fp.steal_stun_timer > 0.0:
 			continue
 		if _ball.pickup_cooldown > 0.0 and fp == _ball.last_touch_player:
@@ -1661,6 +1763,8 @@ func _classic_check_reception() -> void:
 		_ball.vel = Vector3.ZERO
 		fp.possession_shield_timer = 0.0
 		fp.cpu_btn = -1
+		if _dead_ball:
+			_dead_ready = true
 		BugReporter.log_event("ball", "pickup", {
 			"player": fp.get_debug_id(),
 			"team": fp.team_side,
@@ -1674,7 +1778,7 @@ func _classic_check_reception() -> void:
 
 
 func _on_goal_scored(scoring_team: int, was_top_corner: bool) -> void:
-	if _phase != MatchPhase.PLAYING:
+	if _phase != MatchPhase.PLAYING or _dead_ball:
 		return
 	_phase = MatchPhase.GOAL_CELEBRATION
 	_phase_timer = 3.0

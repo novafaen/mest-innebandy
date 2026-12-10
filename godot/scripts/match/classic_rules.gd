@@ -103,6 +103,10 @@ const GOAL_BACK_Z: float = 17.04
 ## timer 0x45F840 reaches 1.4 s, 0x40BF65): clamp to |x| <= rink_width/2 - 1.5 and
 ## |z| <= goal line, then push out to 5.5 m from either goal centre (0, +-16.5).
 ## After a goal / period start (match_phase 3) the restart is at centre instead.
+## Centre faceoff: whistle once the dead-ball timer is >= 4 s and both selected players
+## are within 1 m of the ball (0x40C1A3).
+const CENTRE_FACEOFF_WAIT: float = 4.0
+const CENTRE_FACEOFF_REACH: float = 1.0
 const FACEOFF_DELAY: float = 1.4
 const FACEOFF_GOAL_CLEARANCE: float = 5.5
 

@@ -18,6 +18,8 @@ var cpu_btn_t: float = 0.0
 var cpu_btn_target: Node = null
 ## Classic steering obstacles for this tick (positions), set by MatchController.
 var classic_avoid: Array = []
+## Classic wanted-speed cap in m/s (restart clearance, 0x410A67); < 0 = none.
+var classic_speed_cap: float = -1.0
 var home_anchor: Vector3 = Vector3.ZERO  # formation base position when defending
 
 var vel: Vector3 = Vector3.ZERO
@@ -226,6 +228,8 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 		var dir: Vector3 = Vector3(move_input.x, 0.0, move_input.z).normalized()
 		var min_frac: float = 0.0 if GameState.is_classic_mode() else 0.25
 		target_vel = dir * base_speed * clampf(move_input.length(), min_frac, 1.0)
+		if GameState.is_classic_mode() and classic_speed_cap >= 0.0 and target_vel.length() > classic_speed_cap:
+			target_vel = target_vel.normalized() * classic_speed_cap
 		facing_dir = facing_dir.lerp(dir, clampf(delta * 16.0, 0.0, 1.0)).normalized()
 
 	if GameState.is_classic_mode() and not classic_stats.is_empty():
