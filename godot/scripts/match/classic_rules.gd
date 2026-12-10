@@ -21,7 +21,10 @@ const DIFF_FACTOR: Array = [
 	[0.70, 0.70, 0.70, 0.65, 0.70, 0.80],
 	[0.85, 0.85, 0.90, 1.00, 0.95, 0.90],
 ]
-const HUMAN_TEAM_STAT: float = 0.75       # 0x40CAFB: human team (vs CPU) gets flat 0.75
+# 0x40CAFB: human team (vs CPU) gets flat 0.75. Exception (0x40CAEE): team slot 11 keeps its
+# own stats when it was loaded from the user's custom file c:\inneband.ext (0x40C4B0); we
+# have no such file, which matches the original without it.
+const HUMAN_TEAM_STAT: float = 0.75
 const HUMAN_VS_HUMAN_STAT: float = 0.848  # 0x40CA8D: 0.7 + 0.037 * k, k = 4 by default (0x40A378)
 
 
@@ -145,6 +148,15 @@ const GOAL_BACK_Z: float = 17.04
 ## Centre faceoff: whistle once the dead-ball timer is >= 4 s and both selected players
 ## are within 1 m of the ball (0x40C1A3).
 const CENTRE_FACEOFF_WAIT: float = 4.0
+## After a goal: the goal timer 0x45FB10 runs 6 s (0x40BA0A), only then the score is counted
+## (0x45F7D0[team]++, 0x40BAD3) and the centre faceoff set up with the dead-ball timer
+## 0x45F840 starting at 0.55 (0x40BB10). The 20 s wait 0x45EE50 in between only runs when
+## flag 0x44BED8 is set (otherwise it starts at 20 and passes at once).
+const GOAL_CELEBRATION_T: float = 6.0
+## Period end: timer 0x45F818 starts at 0.01 when the clock hits 0 and the next period (or
+## the intermission screen) comes at > 7.8 s (0x40BB88).
+const PERIOD_BREAK_T: float = 7.8
+const POST_GOAL_DEAD_T0: float = 0.55
 ## Keeper z: (2*team - 1) * 16.1 at match start (0x40C81E, also 0x4175F7); the keeper's z
 ## never changes afterwards (0x410C00).
 const KEEPER_Z: float = 16.1

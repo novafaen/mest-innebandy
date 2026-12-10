@@ -78,6 +78,8 @@ const CLASSIC_FULL_HOLD: float = ClassicRules.MAX_HOLD
 var _snap_clock: float = 0.0
 ## Restart kind: true = foul free hit (match_phase 2), false = ball out (match_phase 1).
 var _restart_is_foul: bool = false
+## Classic: the team whose goal is counted when the celebration ends (-1 = none).
+var _pending_goal_team: int = -1
 ## One-timer state per team (see ClassicRules.ONE_TIMER_*): armed flag 0x45F820, timer 0x45E2C0.
 var _one_timer_armed: Array = [false, false]
 var _one_timer_t: Array = [0.0, 0.0]
@@ -736,6 +738,11 @@ func _logic_step(phase_delta: float) -> void:
 		_phase_timer -= phase_delta
 		if _phase_timer <= 0.0:
 			_hud.hide_banner()
+			if _pending_goal_team == 0:
+				_home_score += 1
+			elif _pending_goal_team == 1:
+				_away_score += 1
+			_pending_goal_team = -1
 			if _sudden_death:
 				_finish_match()
 			elif GameState.is_classic_mode():
@@ -744,6 +751,7 @@ func _logic_step(phase_delta: float) -> void:
 				_home_keeper.reset_crease()
 				_away_keeper.reset_crease()
 				_classic_begin_dead_ball(Vector3.ZERO, -1)
+				_dead_t = ClassicRules.POST_GOAL_DEAD_T0  # 0x40BB10
 			else:
 				_setup_faceoff(false)
 		return
@@ -2049,9 +2057,11 @@ func _on_goal_scored(scoring_team: int, was_top_corner: bool) -> void:
 	if _phase != MatchPhase.PLAYING or _dead_ball:
 		return
 	_phase = MatchPhase.GOAL_CELEBRATION
-	_phase_timer = 3.0
+	_phase_timer = ClassicRules.GOAL_CELEBRATION_T if GameState.is_classic_mode() else 3.0
 
-	if scoring_team == 0:
+	if GameState.is_classic_mode():
+		_pending_goal_team = scoring_team  # counted when the celebration ends (0x40BAD3)
+	elif scoring_team == 0:
 		_home_score += 1
 	else:
 		_away_score += 1
@@ -2074,7 +2084,7 @@ func _on_goal_scored(scoring_team: int, was_top_corner: bool) -> void:
 		"team": scoring_team,
 		"top_corner": was_top_corner,
 		"scorer": scorer_txt,
-		"score": "%d-%d" % [_home_score, _away_score],
+		"score": "%d-%d" % [_home_score + (1 if _pending_goal_team == 0 else 0), _away_score + (1 if _pending_goal_team == 1 else 0)],
 	})
 
 	AudioManager.play_sfx("goal", -1.0)
@@ -2094,7 +2104,7 @@ func _on_period_ended() -> void:
 		_period += 1
 		_clock = float(GameState.period_seconds)
 		_phase = MatchPhase.PERIOD_BREAK
-		_phase_timer = 3.2
+		_phase_timer = ClassicRules.PERIOD_BREAK_T if GameState.is_classic_mode() else 3.2
 		_hud.show_banner("PERIODPAUS!", "NÄSTA: PERIOD %d" % _period, 2, true, "STARTA PERIOD %d" % _period)
 		AudioManager.play_sfx("jumbo", -4.0)
 		AudioManager.play_commentator("pvila", true)

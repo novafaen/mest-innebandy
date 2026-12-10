@@ -165,10 +165,13 @@ func _run_verification(label: String, expect_original_audio: bool) -> void:
 	# Game logic runs in _process(delta), so wait in real time, not frames
 	# (headless frames are far shorter than 1/60 s).
 	var deadline: int = Time.get_ticks_msec() + 1500
-	while match_node._home_score < 1 and Time.get_ticks_msec() < deadline:
+	# Classic counts the goal only when the celebration ends (0x40BAD3), so a pending goal counts.
+	var scored_home: Callable = func() -> int:
+		return match_node._home_score + (1 if match_node._pending_goal_team == 0 else 0)
+	while scored_home.call() < 1 and Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
-	_assert(match_node._home_score == 1,
-		"[%s] Real physics shot scored goal (home_score=%d)" % [label, match_node._home_score])
+	_assert(scored_home.call() == 1,
+		"[%s] Real physics shot scored goal (home_score=%d)" % [label, scored_home.call()])
 	_assert(match_node._phase == match_node.MatchPhase.GOAL_CELEBRATION,
 		"[%s] Entered GOAL_CELEBRATION phase" % label)
 	await _wait_seconds(0.2)
