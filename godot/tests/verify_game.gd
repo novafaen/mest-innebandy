@@ -205,6 +205,11 @@ func _run_classic_checks() -> void:
 		"[classic] CPU easy stat scaling (stat3 x0.30, stat5 x0.70)")
 	_assert(ClassicRules.effective_stats([0.8, 0.8, 0.8, 0.8, 0.8, 0.8], false, true, 2)[0] == ClassicRules.HUMAN_TEAM_STAT,
 		"[classic] human team vs CPU gets flat 0.75")
+	var st8: Array = [0.8, 0.8, 0.8, 0.8, 0.8, 0.8]
+	_assert(is_equal_approx(ClassicRules.acceleration(st8), 32.0), "[classic] acceleration stat4 * 40 m/s^2")
+	_assert(is_equal_approx(ClassicRules.keeper_wanted_vx(st8, 1.0), 1.44)
+		and is_equal_approx(ClassicRules.keeper_wanted_vx(st8, -0.07), -1.12)
+		and ClassicRules.keeper_wanted_vx(st8, 0.03) == 0.0, "[classic] keeper shuffle speed bands")
 	_assert(ClassicRules.floor_bounce_vy(-2.0) > 1.39 and ClassicRules.floor_bounce_vy(-0.8) == 0.0,
 		"[classic] floor bounce -0.7 then stop below 0.6")
 
@@ -278,6 +283,32 @@ func _run_classic_checks() -> void:
 	_assert(moved, "[classic] AI moved the ball")
 	_assert(max_spd <= ClassicRules.MAX_BALL_SPEED + 0.01, "[classic] ball speed within cap (max %.2f)" % max_spd)
 	_assert(match_node._home_keeper.classic_stats.size() == 6, "[classic] effective stats assigned")
+
+	# Centre faceoff duel: CPU reacts in (1.3 - stat3) * (0.5..1.3) s, the winner sends the
+	# ball back towards his own goal at 7.84..10.78 m/s.
+	match_node._setup_faceoff(false)
+	match_node._phase_timer = 0.05
+	var won: bool = false
+	var fo_deadline: int = Time.get_ticks_msec() + 4000
+	while Time.get_ticks_msec() < fo_deadline:
+		await get_tree().process_frame
+		if match_node._phase == match_node.MatchPhase.PLAYING:
+			won = true
+			break
+	var fo_spd: float = Vector2(ball.vel.x, ball.vel.z).length()
+	var winner: int = ball.last_touch_team
+	var back_ok: bool = (winner == 0 and ball.vel.z < 0.0) or (winner == 1 and ball.vel.z > 0.0)
+	_assert(won and back_ok and fo_spd > 7.0 and fo_spd < 10.8,
+		"[classic] faceoff duel won, ball back to own half (team %d, %.2f m/s)" % [winner, fo_spd])
+
+	# Free hit to the away team at a spot: the taker owns the ball, opponents 3 m away.
+	match_node._setup_faceoff(false, Vector3(3.0, 0.0, 5.0), 1)
+	var taker: Node = ball.owner_player
+	var min_opp: float = 99.0
+	for hp in match_node._home_players:
+		min_opp = minf(min_opp, Vector2(hp.position.x - 3.0, hp.position.z - 5.0).length())
+	_assert(taker is FieldPlayer and taker.team_side == 1 and min_opp >= 2.99,
+		"[classic] free hit: away taker owns ball, opponents >= 3 m (%.2f)" % min_opp)
 	await _save_shot("classic_match.png")
 	match_node.queue_free()
 	await get_tree().process_frame

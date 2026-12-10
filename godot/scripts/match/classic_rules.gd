@@ -120,6 +120,24 @@ static func faceoff_spot(out_pos: Vector3) -> Vector3:
 	return Vector3(x, 0.0, z)
 
 
+## Centre faceoff duel (match_phase 3), 0x40C1A3 + 0x410397..0x410589: when both centres
+## are within 1 m of the ball the referee whistles; the first team to press pass wins
+## (a press in the same tick as the opponent does not count). The CPU presses after
+## (1.3 - stat3) * (0.5 + 0.8U) seconds (0x40F4BF..0x40F689).
+static func cpu_faceoff_reaction(stats: Array) -> float:
+	return (1.3 - float(stats[3])) * (0.5 + 0.8 * randf())
+
+
+## Faceoff win: the ball goes back towards the winner's own goal, +-20 deg, at
+## (0.40..0.55) * 19.6 m/s, from 1 m into the winner's half (0x4104B0..0x410559).
+static func faceoff_win_speed() -> float:
+	return (0.4 + 0.15 * randf()) * MAX_BALL_SPEED
+
+
+static func faceoff_win_heading_offset() -> float:
+	return deg_to_rad(randf_range(-20.0, 20.0))
+
+
 ## Ball hitting the boards while high goes out of play (faceoff at that spot).
 ## Sides 0x411E68/0x411EDE and +z end 0x411F9A: y > 0.6 and y - 0.5 > rand.
 ## The -z end (0x41203A) is "y > 0.7 always out" — an asymmetry in the original, kept.
@@ -128,6 +146,27 @@ static func ball_goes_over_boards(our_y: float, minus_z_end: bool) -> bool:
 	if minus_z_end:
 		return y > 0.7
 	return y > 0.6 and (y - 0.5) > randf()
+
+
+## Acceleration, 0x410620..0x41070E: each axis of the actual velocity moves towards the
+## wanted velocity by at most stat4 per tick, i.e. stat4 * 40 m/s^2.
+static func acceleration(stats: Array) -> float:
+	return float(stats[4]) / TICK
+
+
+## Player bounds, 0x41073A / 0x410C0D: field players stay within rink/2 - 0.5 (velocity on
+## that axis *= 0.001 at the bound). Keepers: |x| <= post - 0.1 and z never changes.
+const PLAYER_BOUND_X: float = RINK_HALF_X - 0.5
+const PLAYER_BOUND_Z: float = RINK_HALF_Z - 0.5
+const KEEPER_BOUND_X: float = POST_X - 0.1
+
+
+## Keeper lateral speed, 0x40F20A..0x40F262 + 0x40F553: wanted speed = stat5 * 10 * m with
+## m = 0.18 if |dx| > 0.09, 2|dx| if |dx| > 0.05, else 0 (dx = target - keeper x).
+static func keeper_wanted_vx(stats: Array, dx: float) -> float:
+	var ad: float = absf(dx)
+	var m: float = 0.18 if ad > 0.09 else (2.0 * ad if ad > 0.05 else 0.0)
+	return signf(dx) * float(stats[5]) * 10.0 * m
 
 
 ## --- Shot (button 0), 0x40E1DE..0x40E4D7 ---

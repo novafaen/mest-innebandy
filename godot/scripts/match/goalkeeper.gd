@@ -236,9 +236,16 @@ func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy
 	var goal_z: float = -ClassicRules.GOAL_LINE_Z if team_side == 0 else ClassicRules.GOAL_LINE_Z
 	var target_x: float = ClassicRules.keeper_target_x(ball.position, goal_z, ClassicRules.POST_X)
 	ai_target_x = target_x
-	# CLASSIC-APPROX: the lateral shuffle speed is not decoded yet; reuse our reaction speed.
-	var react_speed: float = 3.1 if is_cpu_easy else (4.2 + skill * 1.1)
-	position.x = move_toward(position.x, target_x, react_speed * delta)
+	# Lateral shuffle with the original wanted speed and stat4 acceleration; z stays on the
+	# line (0x410C00 skips z for the keeper). CLASSIC-APPROX: our line z (16.12) is not
+	# taken from the exe.
+	var want_vx: float = ClassicRules.keeper_wanted_vx(classic_stats, target_x - position.x)
+	vel.x = move_toward(vel.x, want_vx, ClassicRules.acceleration(classic_stats) * delta)
+	vel.z = 0.0
+	position.x += vel.x * delta
+	if absf(position.x) > ClassicRules.KEEPER_BOUND_X:
+		position.x = signf(position.x) * ClassicRules.KEEPER_BOUND_X
+		vel.x *= 0.001
 	set_ai_state("TRACK")
 
 	if ball.owner_player != null or ball.goal_locked or not ball.can_roll_reception(self):

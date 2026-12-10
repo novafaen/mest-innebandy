@@ -64,6 +64,13 @@ const CLASSIC_FULL_HOLD: float = 1.2
 ## CLASSIC-APPROX: a tap is treated as this hold time.
 const CLASSIC_HUMAN_TACKLE_HOLD: float = 0.5
 var _classic_stats_key: String = ""
+# Classic restarts: centre faceoff duel or free hit (match_phase 3 / 1-2 in the original).
+var _duel_active: bool = false
+var _duel_whistled: bool = false
+var _duel_t: float = 0.0
+var _duel_cpu_at: Array[float] = [-1.0, -1.0]
+var _duel_pressed: Array[bool] = [false, false]
+var _free_hit_team: int = -1
 
 
 func _ready() -> void:
@@ -193,10 +200,10 @@ func _on_ball_out_of_play(pos: Vector3) -> void:
 		return
 	BugReporter.log_event("ball", "out_of_play", {"pos": [snappedf(pos.x, 0.01), snappedf(pos.y, 0.01), snappedf(pos.z, 0.01)]})
 	AudioManager.play_sfx("whist", -2.0)
-	# Restart where the ball left play (0x4120B9 stores the spot, 0x40BFD6 clamps it).
-	# CLASSIC-APPROX: the original resumes when the taker plays the ball (0x40E473/0x40EF31);
-	# we use our timed faceoff drop.
-	_setup_faceoff(false, ClassicRules.faceoff_spot(pos))
+	# Free hit to the team that did not touch the ball last (0x412111: 1 - 0x45F83C), at the
+	# spot where it left play (0x4120B9, clamped at 0x40BFD6).
+	var team: int = 1 - _ball.last_touch_team if _ball.last_touch_team >= 0 else 0
+	_setup_faceoff(false, ClassicRules.faceoff_spot(pos), team)
 
 
 func _is_ai_vs_ai() -> bool:
@@ -371,9 +378,15 @@ func _on_keeper_outlet_thrown(keeper: Goalkeeper, target_mate: FieldPlayer) -> v
 			})
 
 
-func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO) -> void:
+func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO, free_hit_team: int = -1) -> void:
 	_phase = MatchPhase.FACEOFF
 	_phase_timer = ClassicRules.FACEOFF_DELAY
+	var classic: bool = GameState.is_classic_mode()
+	_free_hit_team = free_hit_team if classic else -1
+	_duel_active = classic and _free_hit_team < 0
+	_duel_whistled = false
+	_duel_pressed = [false, false]
+	_duel_cpu_at = [-1.0, -1.0]
 	_p1_keeper_ctrl = false
 	_p2_keeper_ctrl = false
 	_cpu_shoot_delay = [0.0, 0.0]
@@ -410,6 +423,8 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO)
 	for fp in _home_players + _away_players:
 		fp.clamp_to_rink()
 		fp.cpu_btn = -1
+	if _free_hit_team >= 0:
+		_classic_place_free_hit(spot)
 
 	if not _is_ai_vs_ai():
 		_set_p1_controlled(_home_players[2])
@@ -417,7 +432,7 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO)
 			_set_p2_controlled(_away_players[2])
 
 	var sub_txt: String = "SUDDEN DEATH!" if _sudden_death else "PERIOD %d" % _period
-	_hud.show_banner("TEKNING!", sub_txt, 3)
+	_hud.show_banner("FRISLAG!" if _free_hit_team >= 0 else "TEKNING!", sub_txt, 3)
 	if play_intro_comm:
 		AudioManager.play_commentator("mstart", true)
 	BugReporter.log_event("match", "faceoff_setup", {
@@ -447,6 +462,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.is_action_pressed("p1_shoot"):
 			_cycle_sim_speed()
 			get_viewport().set_input_as_handled()
+		return
+
+	if _phase == MatchPhase.FACEOFF and _duel_active and _duel_whistled:
+		if event.is_action_pressed("p1_pass"):
+			_duel_pressed[0] = true
+		if GameState.game_mode == GameState.GameMode.FRIENDLY_2P and event.is_action_pressed("p2_pass"):
+			_duel_pressed[1] = true
 		return
 
 	if _phase != MatchPhase.PLAYING:
@@ -578,6 +600,16 @@ func _process(delta: float) -> void:
 	_hud.update_player_bars(bar_p1, _p1_charge, bar_p2, _p2_charge)
 
 	var phase_delta: float = delta * (_sim_speed if _is_ai_vs_ai() else 1.0)
+	if _phase == MatchPhase.FACEOFF and _duel_active:
+		_classic_step_faceoff_duel(phase_delta)
+		_push_ai_debug_update()
+		return
+	if _phase == MatchPhase.FACEOFF and _free_hit_team >= 0:
+		_phase_timer -= phase_delta
+		if _phase_timer <= 0.0:
+			_classic_start_free_hit()
+		_push_ai_debug_update()
+		return
 	if _phase == MatchPhase.FACEOFF:
 		_phase_timer -= phase_delta
 		if _phase_timer <= 0.0:
@@ -1389,15 +1421,11 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 				_ball.release_with_velocity(Vector3(sin(heading) * spd, minf(ClassicRules.MAX_BALL_VY, spd * 0.7), cos(heading) * spd), actor, false, ClassicRules.ACTION_POKE)
 				AudioManager.play_sfx("shot1", -4.0)
 				if ClassicRules.poke_is_foul(hold):
-					# 0x40E8CC: foul -> free hit. CLASSIC-APPROX: the original freezes play
-					# (match_phase = 2) for a free hit at the spot; we hand the ball back.
+					# 0x40E8CC: foul -> match_phase 2, free hit at the spot to the fouled team
+					# (0x40E91D: 1 - last touch, which is the tackler after the poke).
 					outcome = "foul"
 					AudioManager.play_sfx("whist", -2.0)
-					_ball.owner_player = carrier
-					_ball.last_touch_player = carrier
-					_ball.last_touch_team = carrier.team_side
-					carrier.possession_shield_timer = 1.0
-					_hud.show_banner("FRISLAG!", "", 1)
+					_setup_faceoff(false, ClassicRules.faceoff_spot(carrier.position), carrier.team_side)
 	BugReporter.log_event("player", "tackle", {
 		"actor": actor.get_debug_id(),
 		"hit": outcome != "miss",
@@ -1405,6 +1433,96 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 		"hold": snappedf(hold, 0.01),
 		"is_human": actor.is_human_controlled,
 	})
+
+
+func _classic_side_is_human(side: int) -> bool:
+	if _is_ai_vs_ai():
+		return false
+	return side == 0 or GameState.game_mode == GameState.GameMode.FRIENDLY_2P
+
+
+## Centre faceoff duel (see ClassicRules.cpu_faceoff_reaction). Players 2 are our centres.
+## CLASSIC-APPROX: the original whistles once the dead-ball timer passes 4 s and both
+## centres are within 1 m; our centres start within 1 m, so we whistle after our delay.
+func _classic_step_faceoff_duel(delta: float) -> void:
+	if not _duel_whistled:
+		_phase_timer -= delta
+		if _phase_timer > 0.0:
+			return
+		_duel_whistled = true
+		_duel_t = 0.0
+		_hud.hide_banner()
+		AudioManager.play_sfx("whist", -2.0)
+		BugReporter.log_event("match", "faceoff_whistle", {"period": _period})
+	_duel_t += delta
+	for side in range(2):
+		if _classic_side_is_human(side):
+			continue
+		var centre: FieldPlayer = (_home_players if side == 0 else _away_players)[2]
+		if _duel_cpu_at[side] < 0.0:
+			_duel_cpu_at[side] = _duel_t + ClassicRules.cpu_faceoff_reaction(centre.classic_stats)
+		if _duel_t >= _duel_cpu_at[side]:
+			_duel_pressed[side] = true
+	if _duel_pressed[0] and _duel_pressed[1]:
+		# Same tick: neither wins (0x41044A); both have to press again.
+		_duel_pressed = [false, false]
+		_duel_cpu_at = [-1.0, -1.0]
+		return
+	for side in range(2):
+		if _duel_pressed[side]:
+			_classic_win_faceoff(side)
+			return
+
+
+func _classic_win_faceoff(side: int) -> void:
+	var centre: FieldPlayer = (_home_players if side == 0 else _away_players)[2]
+	var own_dir: float = -1.0 if side == 0 else 1.0
+	var heading: float = (PI if side == 0 else 0.0) + ClassicRules.faceoff_win_heading_offset()
+	var spd: float = ClassicRules.faceoff_win_speed()
+	_ball.position = Vector3(_ball.position.x, 0.0, _ball.position.z + own_dir * 1.0)
+	_ball.release_with_velocity(Vector3(sin(heading) * spd, 0.0, cos(heading) * spd), centre, false, ClassicRules.ACTION_PASS)
+	_duel_active = false
+	_phase = MatchPhase.PLAYING
+	AudioManager.play_sfx("shot1", -4.0)
+	BugReporter.log_event("match", "faceoff_won", {"team": side, "t": snappedf(_duel_t, 0.01)})
+
+
+## Free hit: the restart team's nearest player takes the ball at the spot.
+## CLASSIC-APPROX: in the original the taker walks to the free ball and play resumes when
+## he shoots or passes (0x40F370, 0x40E473, 0x40EF31); where the others stand is not
+## decoded. We hand him the ball and keep opponents 3 m away (floorball rule).
+func _classic_place_free_hit(spot: Vector3) -> void:
+	var mates: Array[FieldPlayer] = _home_players if _free_hit_team == 0 else _away_players
+	var opps: Array[FieldPlayer] = _away_players if _free_hit_team == 0 else _home_players
+	var taker: FieldPlayer = mates[0]
+	for m in mates:
+		if m.position.distance_to(spot) < taker.position.distance_to(spot):
+			taker = m
+	var attack: Vector3 = Vector3(0.0, 0.0, 1.0 if _free_hit_team == 0 else -1.0)
+	taker.position = spot - attack * 0.5
+	taker.facing_dir = attack
+	taker.clamp_to_rink()
+	for o in opps:
+		var d := Vector3(o.position.x - spot.x, 0.0, o.position.z - spot.z)
+		if d.length() < 3.0:
+			o.position = spot + (d.normalized() if d.length() > 0.05 else -attack) * 3.0
+			o.clamp_to_rink()
+	_ball.position = Vector3(spot.x, 0.0, spot.z)
+	_ball.owner_player = taker
+	_ball.last_touch_player = taker
+	_ball.last_touch_team = _free_hit_team
+	if _free_hit_team == 0 and not _is_ai_vs_ai():
+		_set_p1_controlled(taker)
+	elif _free_hit_team == 1 and GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+		_set_p2_controlled(taker)
+
+
+func _classic_start_free_hit() -> void:
+	_hud.hide_banner()
+	AudioManager.play_sfx("whist", -2.0)
+	_phase = MatchPhase.PLAYING
+	BugReporter.log_event("match", "free_hit", {"team": _free_hit_team})
+	_free_hit_team = -1
 
 
 ## Ball reception for field players, 0x411420..0x411B0B (keepers roll in Goalkeeper).

@@ -225,12 +225,27 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 		target_vel = dir * base_speed * clampf(move_input.length(), 0.25, 1.0)
 		facing_dir = facing_dir.lerp(dir, clampf(delta * 16.0, 0.0, 1.0)).normalized()
 
-	vel = vel.lerp(target_vel, clampf(delta * 14.0, 0.0, 1.0))
-	position += vel * delta
-	position.y = 0.0
-
-	# Keep inside rink boards (rounded corners)
-	clamp_to_rink()
+	if GameState.is_classic_mode() and not classic_stats.is_empty():
+		var acc: float = ClassicRules.acceleration(classic_stats) * delta
+		vel.x = move_toward(vel.x, target_vel.x, acc)
+		vel.z = move_toward(vel.z, target_vel.z, acc)
+		vel.y = 0.0
+		position += vel * delta
+		position.y = 0.0
+		var bx: float = ClassicRules.PLAYER_BOUND_X
+		var bz: float = ClassicRules.PLAYER_BOUND_Z
+		if absf(position.x) > bx:
+			position.x = signf(position.x) * bx
+			vel.x *= 0.001
+		if absf(position.z) > bz:
+			position.z = signf(position.z) * bz
+			vel.z *= 0.001
+	else:
+		vel = vel.lerp(target_vel, clampf(delta * 14.0, 0.0, 1.0))
+		position += vel * delta
+		position.y = 0.0
+		# Keep inside rink boards (rounded corners)
+		clamp_to_rink()
 	_apply_facing_rotation()
 	_update_animation(delta)
 
