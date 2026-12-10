@@ -283,6 +283,19 @@ func _run_classic_checks() -> void:
 	ball.goal_locked = false
 	_assert(goals == [0], "[classic] goal between posts at x=0.70, miss at x=0.78 (got %s)" % str(goals))
 
+	# Goal cage walls (0x4124F5): a ball hit at the back of the net from behind is mirrored
+	# back out with vz * -0.1 and never ends up inside the cage.
+	ball.goal_locked = false
+	ball.position = Vector3(0.2, 0.0, 17.3)
+	ball.release_with_velocity(Vector3(0.0, 0.0, -12.0), null, false)
+	var cage_inside: bool = false
+	for _i in range(12):
+		ball.step_physics(1.0 / 60.0)
+		if absf(ball.position.z) < ClassicRules.GOAL_BACK_Z and absf(ball.position.z) > ClassicRules.GOAL_LINE_Z and absf(ball.position.x) < ClassicRules.POST_X:
+			cage_inside = true
+	_assert(not cage_inside and ball.vel.z > 0.0 and ball.vel.z < 1.5 and ball.position.z > ClassicRules.GOAL_BACK_Z,
+		"[classic] shot at the back of the net bounces off (vz %.2f, z %.2f)" % [ball.vel.z, ball.position.z])
+
 	# Reception flag 0x451908: a player in reach rolls every other simulation call.
 	var roller := Node.new()
 	ball.mark_reception_rolled(roller)

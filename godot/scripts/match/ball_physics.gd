@@ -277,6 +277,33 @@ func _collide_rink_boards() -> void:
 			AudioManager.play_sfx("bounce", -5.0, randf_range(0.95, 1.05))
 
 
+## Classic goal cage (0x4124F5..0x41268D, segment test 0x412940): side walls at
+## x = +-POST_X from the goal line to the back, back wall between the posts. Crossing a
+## side wall mirrors x through it, vx *= -0.1, vz *= 0.25; crossing the back wall mirrors
+## z, vz *= -0.1, vx *= 0.25. A ball can only get inside through the goal line.
+func _classic_cage_walls(prev_pos: Vector3, front_z: float, back_z: float) -> void:
+	var a := Vector2(prev_pos.x, prev_pos.z)
+	for wx in [-ClassicRules.POST_X, ClassicRules.POST_X]:
+		var b := Vector2(position.x, position.z)
+		if _segments_cross(a, b, Vector2(wx, front_z), Vector2(wx, back_z)):
+			position.x = 2.0 * wx - position.x
+			vel.x *= -0.1
+			vel.z *= 0.25
+	var b2 := Vector2(position.x, position.z)
+	if _segments_cross(a, b2, Vector2(-ClassicRules.POST_X, back_z), Vector2(ClassicRules.POST_X, back_z)):
+		position.z = 2.0 * back_z - position.z
+		vel.x *= 0.25
+		vel.z *= -0.1
+
+
+static func _segments_cross(p1: Vector2, p2: Vector2, q1: Vector2, q2: Vector2) -> bool:
+	var d1: float = (q2 - q1).cross(p1 - q1)
+	var d2: float = (q2 - q1).cross(p2 - q1)
+	var d3: float = (p2 - p1).cross(q1 - p1)
+	var d4: float = (p2 - p1).cross(q2 - p1)
+	return ((d1 > 0.0) != (d2 > 0.0)) and ((d3 > 0.0) != (d4 > 0.0))
+
+
 func _check_goal_collisions(prev_pos: Vector3) -> void:
 	# Away defends Z = +16.53 (Home team 0 scores when ball enters +16.53 from Z < 16.53)
 	# Home defends Z = -16.53 (Away team 1 scores when ball enters -16.53 from Z > -16.53)
@@ -331,6 +358,13 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 					AudioManager.play_commentator("miss")
 				is_shot_in_flight = false
 				return
+
+		if is_classic:
+			# 0x4124F5..0x41268D: free ball only; walls are segments, the ball is mirrored
+			# through a wall it crossed this step.
+			if owner_player == null:
+				_classic_cage_walls(prev_pos, front_z, back_z)
+			continue
 
 		# Exterior cage collision (sides & back of net so ball can go behind the goal!)
 		# The front face is open: the zone starts exactly at the goal line, otherwise a
