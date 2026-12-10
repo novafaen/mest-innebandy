@@ -307,6 +307,7 @@ func _build_ui() -> void:
 		AudioManager.play_menu("sel2")
 		GameState.gameplay_mode = GameState.GameplayMode.CLASSIC if GameState.gameplay_mode == GameState.GameplayMode.ENHANCED else GameState.GameplayMode.ENHANCED
 		_refresh_settings_labels()
+		_refresh_controls_footer()
 	)
 	_btn_graphics = _make_menu_button("", _on_toggle_graphics_mode)
 	_btn_period = _make_menu_button("", func() -> void:
@@ -585,7 +586,7 @@ func _refresh_controls_footer() -> void:
 	if _controls_lbl == null:
 		return
 	_controls_lbl.text = (
-		"DECK/HANDKONTROLL:  SPAK = SPRING (2X=SPURT)  -  A = PASSA/BYT  -  X/B = SKJUT/TACKLA  -  Y = KAMERA\n"
+		"DECK/HANDKONTROLL:  SPAK = SPRING%s  -  A = PASSA/BYT  -  X/B = SKJUT/TACKLA  -  Y = KAMERA\n" % ("" if GameState.is_classic_mode() else " (2X=SPURT)")
 		+ "TANGENTBORD:  P1: %s + %s + %s   -   P2: %s + %s + %s   -   %s = KAMERA" % [
 			InputConfig.get_move_summary("p1"),
 			InputConfig.get_action_key_label(&"p1_pass", true, true),

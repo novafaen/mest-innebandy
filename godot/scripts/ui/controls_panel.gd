@@ -176,7 +176,7 @@ func _build_ui() -> void:
 	right_col.add_child(info_box["panel"])
 
 	var info_lbl := _make_label(
-		"SNABBTRYCK 2X ÅT SAMMA HÅLL GER SPURT!\n"
+		"SNABBTRYCK 2X ÅT SAMMA HÅLL GER SPURT (ENHANCED).\n"
 		+ "HANDKONTROLL / STEAM DECK FUNGERAR ALLTID SAMTIDIGT SOM TANGENTBORDET.",
 		false, 12, Color(0.84, 0.92, 1.0)
 	)
