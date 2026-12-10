@@ -134,7 +134,8 @@ func get_stick_ball_pos() -> Vector3:
 
 
 func reset_crease() -> void:
-	_crease_z = -16.12 if team_side == 0 else 16.12
+	var cz: float = ClassicRules.KEEPER_Z if GameState.is_classic_mode() else 16.12
+	_crease_z = -cz if team_side == 0 else cz
 	position = Vector3(0.0, 0.0, _crease_z)
 	rotation.y = 0.0 if team_side == 0 else PI
 	set_controlled(false, 0)
@@ -298,8 +299,7 @@ func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy
 	var target_x: float = ClassicRules.keeper_target_x(ball.position, goal_z, ClassicRules.POST_X)
 	ai_target_x = target_x
 	# Lateral shuffle with the original wanted speed and stat4 acceleration; z stays on the
-	# line (0x410C00 skips z for the keeper). CLASSIC-APPROX: our line z (16.12) is not
-	# taken from the exe.
+	# line at ClassicRules.KEEPER_Z (0x410C00 skips z for the keeper).
 	var want_vx: float = ClassicRules.keeper_wanted_vx(classic_stats, target_x - position.x)
 	vel.x = move_toward(vel.x, want_vx, ClassicRules.acceleration(classic_stats) * delta)
 	vel.z = 0.0

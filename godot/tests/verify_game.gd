@@ -288,7 +288,7 @@ func _run_classic_checks() -> void:
 	match_node._phase_timer = 0.05
 	var max_spd: float = 0.0
 	var moved: bool = false
-	var deadline: int = Time.get_ticks_msec() + 6000
+	var deadline: int = Time.get_ticks_msec() + 12000
 	while Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
 		if ball.owner_player == null:
@@ -304,10 +304,12 @@ func _run_classic_checks() -> void:
 	match_node._setup_faceoff(false)
 	match_node._phase_timer = 0.05
 	var won: bool = false
-	var fo_deadline: int = Time.get_ticks_msec() + 4000
+	var fo_deadline: int = Time.get_ticks_msec() + 12000
+	var duel_seen: bool = false
 	while Time.get_ticks_msec() < fo_deadline:
 		await get_tree().process_frame
-		if match_node._phase == match_node.MatchPhase.PLAYING:
+		duel_seen = duel_seen or match_node._duel_active
+		if duel_seen and match_node._phase == match_node.MatchPhase.PLAYING:
 			won = true
 			break
 	var fo_spd: float = Vector2(ball.vel.x, ball.vel.z).length()

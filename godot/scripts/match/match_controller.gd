@@ -445,6 +445,25 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO)
 		fp.clamp_to_rink()
 		fp.cpu_btn = -1
 
+	if classic:
+		# Period start: line up across the centre, player 5 selected; then the same walked
+		# centre faceoff as after a goal.
+		for i in range(5):
+			var lx: float = float(i - 2) * ClassicRules.LINEUP_X_STEP
+			_home_players[i].position = Vector3(lx, 0.0, -ClassicRules.LINEUP_Z)
+			_away_players[i].position = Vector3(lx, 0.0, ClassicRules.LINEUP_Z)
+		if not _is_ai_vs_ai():
+			_set_p1_controlled(_home_players[4])
+			if GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+				_set_p2_controlled(_away_players[4])
+		_phase = MatchPhase.PLAYING
+		_duel_active = false
+		_classic_begin_dead_ball(Vector3.ZERO, -1)
+		_dead_walker = [_home_players[4], _away_players[4]]
+		if play_intro_comm:
+			AudioManager.play_commentator("mstart", true)
+		return
+
 	if not _is_ai_vs_ai():
 		_set_p1_controlled(_home_players[2])
 		if GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
@@ -1423,30 +1442,27 @@ func _classic_threat_for(fp: FieldPlayer) -> Array:
 ## open (ClassicRules.pass_lane_open), within ~100 deg of the facing and 14 m -> pass;
 ## otherwise shoot when in front of the goal line and within 14.4 m of the goal, or from
 ## anywhere in the last 3.5 s of a period (not in sudden death).
-## CLASSIC-APPROX: the original loop also considers the own keeper as a pass target.
+## The loop runs over player index 0..5, so the own keeper is looked at first; the pass
+## itself then goes to the field player best aligned with that direction (0x40EB15).
+## A free-hit taker past 6.5 s passes to the first mate that fails the normal test
+## (0x40F904 sits inside the loop), which in practice is the keeper's direction.
 func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, threat: Array) -> void:
 	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
 	var face := Vector2(fp.facing_dir.x, fp.facing_dir.z)
-	for m in mates:
+	var free_hit: bool = _dead_ball and _dead_ready
+	var forced_pass: bool = free_hit and _dead_t > ClassicRules.CPU_FORCE_PASS_HOLD_T
+	var candidates: Array[Node3D] = [_home_keeper if side == 0 else _away_keeper]
+	candidates.append_array(mates)
+	for m in candidates:
 		if m == fp:
 			continue
 		var to_m := Vector2(m.position.x - fp.position.x, m.position.z - fp.position.z)
 		var dist: float = to_m.length()
-		if dist >= ClassicRules.CPU_PASS_MAX_DIST or dist < 0.01:
-			continue
-		if not ClassicRules.pass_lane_open(threat, ClassicRules.sector_of(fp.position, m.position), side):
-			continue
-		if absf(face.angle_to(to_m)) >= ClassicRules.CPU_PASS_MAX_ANGLE:
-			continue
-		_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(dist), m)
-		return
-	var free_hit: bool = _dead_ball and _dead_ready
-	if free_hit and _dead_t > ClassicRules.CPU_FORCE_PASS_HOLD_T:
-		# 0x40F91E: free-hit taker passes after 6.5 s.
-		# CLASSIC-APPROX: the original picks the last mate its pass loop looked at; we take the nearest.
-		var near: FieldPlayer = _find_closest_player(mates, fp.position, fp)
-		if near != null:
-			_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(fp.position.distance_to(near.position)), near)
+		var ok: bool = ClassicRules.pass_lane_open(threat, ClassicRules.sector_of(fp.position, m.position), side) \
+				and absf(face.angle_to(to_m)) < ClassicRules.CPU_PASS_MAX_ANGLE \
+				and dist < ClassicRules.CPU_PASS_MAX_DIST
+		if ok or forced_pass:
+			_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(dist), m)
 			return
 	var d_goal: float = fp.position.distance_to(goal_pos)
 	var desperate: bool = not _sudden_death and _clock < ClassicRules.CPU_DESPERATION_TIME
@@ -1583,6 +1599,7 @@ func _classic_begin_dead_ball(spot: Vector3, team: int) -> void:
 	_p2_charge = 0.0
 	_cpu_shoot_delay = [0.0, 0.0]
 	_cpu_pass_delay = [0.0, 0.0]
+	var prev_owner: FieldPlayer = _ball.owner_player as FieldPlayer
 	if _ball.owner_player is FieldPlayer:
 		_ball.owner_player = null
 	for fp in _home_players + _away_players:
@@ -1591,10 +1608,13 @@ func _classic_begin_dead_ball(spot: Vector3, team: int) -> void:
 		var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
 		if _classic_side_is_human(side):
 			_dead_walker[side] = _p1_ctrl if side == 0 else _p2_ctrl
+		elif prev_owner != null and prev_owner.team_side == side:
+			# A CPU team's selected player is its carrier (0x411AE9) ...
+			_dead_walker[side] = prev_owner
 		else:
-			# CLASSIC-APPROX: a CPU team keeps its selected player through the dead ball
-			# (auto-switch is off, 0x40FC82); we take the one closest to the spot.
-			_dead_walker[side] = _find_closest_player(mates, _dead_spot)
+			# ... otherwise its player closest to the ball (0x40FC9C); the selection then
+			# stays fixed through the dead ball (auto-switch off, 0x40FC82).
+			_dead_walker[side] = _find_closest_player(mates, _ball.position)
 	var sub_txt: String = "SUDDEN DEATH!" if _sudden_death else "PERIOD %d" % _period
 	_hud.show_banner("FRISLAG!" if team >= 0 else "TEKNING!", sub_txt, 3)
 	BugReporter.log_event("match", "dead_ball", {"team": team, "spot": [snappedf(_dead_spot.x, 0.01), snappedf(_dead_spot.z, 0.01)]})
@@ -1817,6 +1837,9 @@ func _on_goal_scored(scoring_team: int, was_top_corner: bool) -> void:
 		AudioManager.play_commentator("vmaal" if randf() < 0.45 else "maal", true)
 
 
+## Sudden death after a tied third period only in knockout matches: the original sets it
+## when the tournament match number 0x463024 > 10, i.e. in the playoffs (0x40B82B); our
+## tournament is knockout only, friendlies end tied.
 func _on_period_ended() -> void:
 	AudioManager.play_sfx("whis2", -1.0)
 	if _period < 3:

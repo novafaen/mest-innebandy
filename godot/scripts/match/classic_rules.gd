@@ -106,6 +106,13 @@ const GOAL_BACK_Z: float = 17.04
 ## Centre faceoff: whistle once the dead-ball timer is >= 4 s and both selected players
 ## are within 1 m of the ball (0x40C1A3).
 const CENTRE_FACEOFF_WAIT: float = 4.0
+## Keeper z: (2*team - 1) * 16.1 at match start (0x40C81E, also 0x4175F7); the keeper's z
+## never changes afterwards (0x410C00).
+const KEEPER_Z: float = 16.1
+## Match start line-up (0x40C829): field player i (1..5) at x = (i - 3) * 1.5,
+## z = -2.5 / +2.5; player 5 is selected (0x40C42D) and walks in for the faceoff.
+const LINEUP_X_STEP: float = 1.5
+const LINEUP_Z: float = 2.5
 const CENTRE_FACEOFF_REACH: float = 1.0
 const FACEOFF_DELAY: float = 1.4
 const FACEOFF_GOAL_CLEARANCE: float = 5.5
