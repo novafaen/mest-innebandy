@@ -11,6 +11,8 @@ var jersey_number: int = 1
 var skill: float = 0.80
 var base_stats: Array = [0.8, 0.8, 0.8, 0.8, 0.8, 0.8]
 var classic_stats: Array = []
+var opponent_keeper: Node3D = null
+var _classic_hold_t: float = 0.0
 var vel: Vector3 = Vector3.ZERO
 
 var is_human_controlled: bool = false
@@ -159,6 +161,11 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 			_set_pose(1)
 
 	# If keeper caught the ball, hold until human throws or 3s timer expires
+	if ball.owner_player == self and GameState.is_classic_mode() and not classic_stats.is_empty() and not is_human_controlled:
+		_step_classic_holding(delta, ball, teammates, opponents)
+		return
+	_classic_hold_t = 0.0
+
 	if ball.owner_player == self:
 		set_ai_state("HUMAN_HOLD" if is_human_controlled else "HOLDING")
 		if is_human_controlled and aim_vec.length() > 0.15:
@@ -231,6 +238,59 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 			shot_saved.emit(self)
 
 
+## Classic CPU keeper holding the ball (see ClassicRules.KEEPER_*): slides back to x = 0
+## and throws to the nearest teammate with an open sector, or after 5 s regardless.
+func _step_classic_holding(delta: float, ball: FloorballBall, teammates: Array, opponents: Array) -> void:
+	set_ai_state("HOLDING")
+	_classic_hold_t += delta
+	vel.x = move_toward(vel.x, ClassicRules.keeper_wanted_vx(classic_stats, -position.x), ClassicRules.acceleration(classic_stats) * delta)
+	position.x = clampf(position.x + vel.x * delta, -ClassicRules.KEEPER_BOUND_X, ClassicRules.KEEPER_BOUND_X)
+	var opps: Array = opponents.duplicate()
+	if opponent_keeper != null:
+		opps.append(opponent_keeper)
+	var threat: Array = ClassicRules.build_threat_table(position, opps)
+	var best: FieldPlayer = null
+	var best_d: float = 1000.0
+	for m in teammates:
+		var d: float = Vector2(m.position.x - position.x, m.position.z - position.z).length()
+		if d < best_d and float(threat[ClassicRules.sector_of(position, m.position)]) < ClassicRules.KEEPER_OPEN_THREAT:
+			best_d = d
+			best = m
+	if best != null:
+		_classic_outlet(ball, best, ClassicRules.cpu_keeper_pass_hold(best_d))
+		return
+	if _classic_hold_t >= ClassicRules.KEEPER_MAX_HOLD_T:
+		# Forced pass; the pass code then takes the teammate closest to the facing (up-rink).
+		var fwd := Vector2(0.0, 1.0 if team_side == 0 else -1.0)
+		var pick: FieldPlayer = null
+		var pick_a: float = 999.0
+		for m in teammates:
+			var a: float = absf(fwd.angle_to(Vector2(m.position.x - position.x, m.position.z - position.z)))
+			if a < pick_a:
+				pick_a = a
+				pick = m
+		if pick != null:
+			_classic_outlet(ball, pick, ClassicRules.KEEPER_FORCED_PASS_HOLD)
+
+
+func _classic_outlet(ball: FloorballBall, mate: FieldPlayer, hold: float) -> void:
+	var aim: Vector3 = mate.position - position
+	if hold > ClassicRules.PASS_LEAD_HOLD:
+		# CLASSIC-APPROX: lead amount as for field-player passes.
+		aim += mate.vel * minf(0.1 * aim.length(), 1.7) * 0.2
+	aim.y = 0.0
+	var dir: Vector3 = aim.normalized() if aim.length() > 0.05 else Vector3(0.0, 0.0, 1.0 if team_side == 0 else -1.0)
+	var spd: float = ClassicRules.pass_speed(classic_stats, hold)
+	ball.position.y = 0.5 - ClassicRules.BALL_Y_OFFSET  # keeper release height (0x40EE7E)
+	ball.release_with_velocity(dir * spd + Vector3(0.0, ClassicRules.pass_vy(classic_stats, spd, true), 0.0), self, false)
+	rotation.y = 0.0 if team_side == 0 else PI
+	_hold_timer = 0.0
+	_classic_hold_t = 0.0
+	set_ai_state("TRACK")
+	BugReporter.log_event("keeper", "outlet_pass", {"keeper": get_debug_id(), "target": mate.get_debug_id(), "hold": _r2(hold)})
+	outlet_thrown.emit(self, mate)
+
+
 ## Classic (1997) keeper: positioning 0x40F1B6 / 0x410729, save roll 0x41154C.
 func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy: bool) -> void:
 	var goal_z: float = -ClassicRules.GOAL_LINE_Z if team_side == 0 else ClassicRules.GOAL_LINE_Z
@@ -277,8 +337,7 @@ func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy
 		ball.owner_player = self
 		ball.last_touch_team = team_side
 		ball.is_shot_in_flight = false
-		# CLASSIC-APPROX: how long the original keeper holds before the outlet is not decoded.
-		_hold_timer = 0.75
+		_classic_hold_t = 0.0  # outlet decision: _step_classic_holding
 		BugReporter.log_event("keeper", "save", {"keeper": get_debug_id(), "kind": "catch", "ball_spd": _r2(spd)})
 		ball_caught.emit(self)
 	AudioManager.play_sfx("slash", -2.0)

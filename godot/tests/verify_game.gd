@@ -210,6 +210,21 @@ func _run_classic_checks() -> void:
 	_assert(is_equal_approx(ClassicRules.keeper_wanted_vx(st8, 1.0), 1.44)
 		and is_equal_approx(ClassicRules.keeper_wanted_vx(st8, -0.07), -1.12)
 		and ClassicRules.keeper_wanted_vx(st8, 0.03) == 0.0, "[classic] keeper shuffle speed bands")
+	var av_out: Array = []
+	var av_f: float = ClassicRules.apply_avoidance(Vector3.ZERO, Vector3(0.0, 0.0, 5.0), [Vector3(0.0, 0.0, 0.5)], av_out)
+	_assert(is_equal_approx(av_f, 0.5) and absf(av_out[0].length() - 5.0) < 0.001 and av_out[0].z < 0.0,
+		"[classic] head-on avoidance turns 95 deg and halves the step")
+	var no_opp: Array = ClassicRules.build_threat_table(Vector3.ZERO, [])
+	var opp_node := Node3D.new()
+	opp_node.position = Vector3(0.0, 0.0, 5.0)
+	var one_opp: Array = ClassicRules.build_threat_table(Vector3.ZERO, [opp_node])
+	opp_node.free()
+	_assert(ClassicRules.sector_of(Vector3.ZERO, Vector3(0.0, 0.0, 10.0)) == 8
+		and ClassicRules.pass_lane_open(no_opp, 8, 0) and not ClassicRules.pass_lane_open(one_opp, 8, 0)
+		and ClassicRules.pass_lane_open(no_opp, ClassicRules.sector_of(Vector3.ZERO, Vector3(0.0, 0.0, -10.0)), 1),
+		"[classic] threat table: forward lane open, blocked by opponent at 5 m (%.3f)" % float(one_opp[8]))
+	_assert(ClassicRules.dribble_sector(one_opp, 8, false) != 8 and ClassicRules.dribble_sector(no_opp, 8, false) == 8,
+		"[classic] dribble deviates around a blocked goal sector")
 	_assert(ClassicRules.floor_bounce_vy(-2.0) > 1.39 and ClassicRules.floor_bounce_vy(-0.8) == 0.0,
 		"[classic] floor bounce -0.7 then stop below 0.6")
 
@@ -307,8 +322,23 @@ func _run_classic_checks() -> void:
 	var min_opp: float = 99.0
 	for hp in match_node._home_players:
 		min_opp = minf(min_opp, Vector2(hp.position.x - 3.0, hp.position.z - 5.0).length())
-	_assert(taker is FieldPlayer and taker.team_side == 1 and min_opp >= 2.99,
-		"[classic] free hit: away taker owns ball, opponents >= 3 m (%.2f)" % min_opp)
+	_assert(taker is FieldPlayer and taker.team_side == 1 and min_opp >= 3.49,
+		"[classic] free hit: away taker owns ball, others >= 3.5 m (%.2f)" % min_opp)
+
+	# CPU keeper with the ball throws to an open teammate, at the latest after 5 s.
+	match_node._phase = match_node.MatchPhase.PLAYING
+	var gk: Goalkeeper = match_node._home_keeper
+	ball.owner_player = gk
+	ball.vel = Vector3.ZERO
+	gk._classic_hold_t = 0.0
+	var thrown_t: float = -1.0
+	var gk_start: int = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - gk_start < 6500:
+		await get_tree().process_frame
+		if ball.owner_player != gk:
+			thrown_t = (Time.get_ticks_msec() - gk_start) / 1000.0
+			break
+	_assert(thrown_t >= 0.0 and thrown_t <= 5.6, "[classic] keeper outlet within 5 s (%.2f s)" % thrown_t)
 	await _save_shot("classic_match.png")
 	match_node.queue_free()
 	await get_tree().process_frame

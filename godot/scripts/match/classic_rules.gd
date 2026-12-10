@@ -169,6 +169,113 @@ static func keeper_wanted_vx(stats: Array, dx: float) -> float:
 	return signf(dx) * float(stats[5]) * 10.0 * m
 
 
+## Steering avoidance, 0x4107AE..0x410B32. For each obstacle, if the movement heading is
+## within 95 deg of the direction to it, the heading turns to (direction +- 95 deg) and the
+## position step is scaled by (1 + sin|diff|) / 2. Obstacles, in the original's order:
+## - any other player within 0.8 m, the team's controlled player within 2.4 m
+## - each goal (0, +-16.5) within 2.0 m — or any distance while the opponents own the
+##   ball and the player is within 3.5 m of the goal his team attacks (as coded)
+## - during a restart, the ball within 3.5 m for everyone but the taker (wanted speed
+##   is then capped at 1.5 m/s)
+const AVOID_HALF_ANGLE: float = 1.13339415e9 * TAU / 4294967296.0  # 95 deg
+const AVOID_PLAYER_R: float = 0.8
+const AVOID_CONTROLLED_R: float = 2.4
+const AVOID_GOAL_R: float = 2.0
+const AVOID_GOAL_DEFEND_R: float = 3.5
+const RESTART_CLEAR_R: float = 3.5
+const RESTART_CLEAR_SPEED: float = 1.5
+
+
+## Applies the avoidance to a horizontal velocity; returns the position step scale.
+static func apply_avoidance(pos: Vector3, vel: Vector3, obstacles: Array, out_vel: Array) -> float:
+	var f: float = 1.0
+	var v := Vector2(vel.x, vel.z)
+	var spd: float = v.length()
+	for o in obstacles:
+		var to := Vector2(o.x - pos.x, o.z - pos.z)
+		if spd < 0.0001 or to.length() < 0.0001:
+			continue
+		var a_to: float = atan2(to.x, to.y)
+		var diff: float = wrapf(atan2(v.x, v.y) - a_to, -PI, PI)
+		if absf(diff) >= AVOID_HALF_ANGLE:
+			continue
+		f = (sin(absf(diff)) + 1.0) * 0.5
+		var na: float = a_to + (AVOID_HALF_ANGLE if diff > 0.0 else -AVOID_HALF_ANGLE)
+		v = Vector2(sin(na), cos(na)) * spd
+	out_vel.append(Vector3(v.x, 0.0, v.y))
+	return f
+
+
+## --- Lane threat table (0x45E070), built for the ball carrier at 0x4110D1..0x411244 ---
+## 32 sectors around the carrier (angle measured like the original: 0 = +x, 90 deg = +z).
+## Each opponent at distance d adds w = 1.5 / (d + 1) to its sector with the kernel
+## [0.1, 0.2, 0.5, 1, 0.5, 0.2, 0.1]. High = blocked.
+const SECTORS: int = 32
+const THREAT_KERNEL: Array = [0.1, 0.2, 0.5, 1.0, 0.5, 0.2, 0.1]
+## Direction preference for passes, 0x43D190 (index = sector relative to attack direction
+## rotated so team 0's attack direction +z is sector 8).
+const PASS_PREF: Array = [0.042, 0.052, 0.062, 0.072, 0.082, 0.092, 0.102, 0.112, 0.112,
+	0.102, 0.092, 0.082, 0.072, 0.062, 0.052, 0.042, 0.032, 0.022, 0.012, 0.012, 0.012,
+	0.012, 0.012, 0.012, 0.012, 0.012, 0.012, 0.012, 0.012, 0.012, 0.022, 0.032]
+## Carrier dribble: first sector with threat below this, searching out from the goal
+## direction (0x40F740).
+const DRIBBLE_OPEN_THREAT: float = 0.14
+
+
+## Sector of the direction from -> to (truncating like the original's sar/ftol).
+static func sector_of(from_pos: Vector3, to_pos: Vector3) -> int:
+	var a: float = atan2(to_pos.z - from_pos.z, to_pos.x - from_pos.x)
+	return posmod(int(a / (TAU / SECTORS)), SECTORS)
+
+
+static func sector_dir(sector: int) -> Vector3:
+	var a: float = float(sector) * TAU / SECTORS
+	return Vector3(cos(a), 0.0, sin(a))
+
+
+static func build_threat_table(carrier_pos: Vector3, opponents: Array) -> Array:
+	var t: Array = []
+	t.resize(SECTORS)
+	t.fill(0.0)
+	for o in opponents:
+		var p: Vector3 = o.position
+		var w: float = 1.5 / (Vector2(p.x - carrier_pos.x, p.z - carrier_pos.z).length() + 1.0)
+		var s: int = sector_of(carrier_pos, p)
+		for k in range(7):
+			var idx: int = posmod(s + k - 3, SECTORS)
+			t[idx] = float(t[idx]) + w * float(THREAT_KERNEL[k])
+	return t
+
+
+## Pass lane open, 0x40F898: preference of the (team-relative) sector beats its threat.
+static func pass_lane_open(threat: Array, sector: int, team: int) -> bool:
+	return float(PASS_PREF[posmod(sector - team * 16, SECTORS)]) > float(threat[sector])
+
+
+## Dribble direction, 0x40F6E6..0x40F7A0: search out from the goal sector (+8 sectors when
+## behind the goal line) for threat < 0.14; the offset found is applied to the goal sector
+## itself (as coded). With nothing open after 16 steps the result is goal sector + 16.
+static func dribble_sector(threat: Array, goal_sector: int, behind_goal_line: bool) -> int:
+	var start: int = goal_sector + (8 if behind_goal_line else 0)
+	var k: int = 0
+	while k < 16:
+		if float(threat[posmod(start + k, SECTORS)]) < DRIBBLE_OPEN_THREAT:
+			break
+		if float(threat[posmod(start - k, SECTORS)]) < DRIBBLE_OPEN_THREAT:
+			k = -k
+			break
+		k += 1
+	return posmod(goal_sector + k, SECTORS)
+
+
+## CPU keeper with the ball, 0x40F03C..0x40F1B4 / 0x41125C: throws to the nearest teammate
+## whose sector threat is below 0.06 (hold cpu_keeper_pass_hold), and is forced to pass
+## (hold 0.5) after 5 s of possession.
+const KEEPER_OPEN_THREAT: float = 0.06
+const KEEPER_MAX_HOLD_T: float = 5.0
+const KEEPER_FORCED_PASS_HOLD: float = 0.5
+
+
 ## --- Shot (button 0), 0x40E1DE..0x40E4D7 ---
 
 ## speed = (0.28 + 0.25*stat0) * (hold + 1) * 19.6, capped at 19.6.

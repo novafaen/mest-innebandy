@@ -16,6 +16,8 @@ var cpu_btn: int = -1
 var cpu_btn_hold: float = 0.0
 var cpu_btn_t: float = 0.0
 var cpu_btn_target: Node = null
+## Classic steering obstacles for this tick (positions), set by MatchController.
+var classic_avoid: Array = []
 var home_anchor: Vector3 = Vector3.ZERO  # formation base position when defending
 
 var vel: Vector3 = Vector3.ZERO
@@ -230,7 +232,12 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 		vel.x = move_toward(vel.x, target_vel.x, acc)
 		vel.z = move_toward(vel.z, target_vel.z, acc)
 		vel.y = 0.0
-		position += vel * delta
+		var step_scale: float = 1.0
+		if not classic_avoid.is_empty():
+			var out_v: Array = []
+			step_scale = ClassicRules.apply_avoidance(position, vel, classic_avoid, out_v)
+			vel = out_v[0]
+		position += vel * step_scale * delta
 		position.y = 0.0
 		var bx: float = ClassicRules.PLAYER_BOUND_X
 		var bz: float = ClassicRules.PLAYER_BOUND_Z
