@@ -513,6 +513,10 @@ const FORMATIONS: Array = [
 ## Get-open: when the own team has the ball, during the first 60 of every 160 ticks
 ## (1.5 s of every 4 s) a mate whose lane from the carrier is blocked (threat > 0.1) runs
 ## 90 deg off that lane, turning back from |x| > 0.4 * rink_width (0x40FEDD..0x40FFD2).
+## The teammate nearest the selected player (keeper included in the search) takes the
+## selected player's formation slot when within rink_length * 0.14 (0x40FDA5, nearest
+## table 0x4518E8 built at 0x410F90).
+const COVER_SLOT_DIST: float = 5.6
 const GET_OPEN_PERIOD_TICKS: int = 160
 const GET_OPEN_ACTIVE_TICKS: int = 60
 const GET_OPEN_THREAT: float = 0.1

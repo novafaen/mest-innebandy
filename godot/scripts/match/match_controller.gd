@@ -1138,15 +1138,26 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 ## Classic off-ball run (0x40FCE8..0x41005D): walk to the formation-0 spot interpolated by
 ## ball z, shifted by ball x; mates of the carrier whose lane is blocked run 90 deg off it
 ## for 1.5 s of every 4 s.
-## CLASSIC-APPROX: the original can hand a player the selected player's slot (0x40FDA5,
-## not decoded), and a human team's chosen formation and tactic shift (0x45FB00) are not
-## implemented.
+## The teammate nearest the selected player covers the selected player's slot (0x40FDA5).
+## CLASSIC-APPROX: a human team's chosen formation and tactic shift (0x45FB00) are not
+## implemented (formation 0 for everyone).
 func _classic_offball_move(fp: FieldPlayer, side: int, owner_side: int) -> Vector3:
 	var owner_team: int = owner_side
 	if _ball.owner_player == null:
 		owner_team = _ball.last_touch_team
 	var t: float = ClassicRules.formation_t(_ball.position.z, side, owner_team, _duel_active)
-	var target: Vector3 = ClassicRules.formation_target(0, fp.player_idx, side, t, _ball.position.x)
+	var slot: int = fp.player_idx
+	var sel: FieldPlayer = _classic_selected(side)
+	if sel != null and sel != fp:
+		var near: Node3D = _home_keeper if side == 0 else _away_keeper
+		var near_d: float = near.position.distance_to(sel.position)
+		for m in (_home_players if side == 0 else _away_players):
+			if m != sel and m.position.distance_to(sel.position) < near_d:
+				near = m
+				near_d = m.position.distance_to(sel.position)
+		if near == fp and near_d < ClassicRules.COVER_SLOT_DIST:
+			slot = sel.player_idx
+	var target: Vector3 = ClassicRules.formation_target(0, slot, side, t, _ball.position.x)
 	var to_t: Vector3 = target - fp.position
 	to_t.y = 0.0
 	var m: float = ClassicRules.offball_speed_factor(to_t.length())
@@ -1696,6 +1707,19 @@ func _classic_dead_ball_move(fp: FieldPlayer, side: int) -> Vector3:
 		fp.set_ai_state("RESTART_WALK", target)
 		return to_t.normalized() * m
 	return _classic_offball_move(fp, side, -1)
+
+
+## The team's selected player (0x45EF90): the human's player, the carrier (0x411AE9), the
+## dead-ball walker, else the player closest to the ball (CPU auto-switch, 0x40FC9C).
+func _classic_selected(side: int) -> FieldPlayer:
+	if _classic_side_is_human(side):
+		return _p1_ctrl if side == 0 else _p2_ctrl
+	if _dead_ball:
+		return _dead_walker[side]
+	var carrier: FieldPlayer = _ball.owner_player as FieldPlayer
+	if carrier != null and carrier.team_side == side:
+		return carrier
+	return _find_closest_player(_home_players if side == 0 else _away_players, _ball.position)
 
 
 ## Whether a team is holding its pass or shoot button (the original keeps these timers
