@@ -439,13 +439,19 @@ static func keeper_target_x(ball_pos: Vector3, goal_z: float, post_x: float) -> 
 ## --- CPU decision hold times (0x40F50C..0x40FC22) ---
 ## The CPU "holds" a virtual button for this many seconds before the action fires.
 
-const CPU_SHOOT_DIST: float = 10.4        # rink_length * 0.26 (0x40FA02)
-const CPU_SHOOT_DIST_FLAG: float = 14.4   # rink_length * 0.36 (0x40F9D6)
+## 0x40F9D6: shoot when closer than rink_length * 0.36 while the per-player flag 0x4518F0
+## is 0 — it is never set, so this is the normal case. (The 10.4 m branch at 0x40FA02 only
+## matters when the flag is set.) With less than 3.5 s left of the period (0x44C0E8 is the
+## remaining period time) the CPU shoots from anywhere, except in sudden death (0x40FA17).
+const CPU_SHOOT_DIST: float = 14.4
+const CPU_SHOOT_DIST_FLAG: float = 10.4   # rink_length * 0.26, unused (flag never set)
+const CPU_DESPERATION_TIME: float = 3.5
 const CPU_PASS_MAX_DIST: float = 14.0     # rink_width * 0.7 (0x40F8E1)
 const CPU_PASS_MAX_ANGLE: float = 1.7524  # 0x40F8C4: 1.193e9 units ~ 100.4 deg
-const CPU_FORCE_PASS_HOLD_T: float = 6.5  # possession timer (0x40F91E)
-const CPU_FORCE_SHOT_HOLD_T: float = 7.5  # possession timer (0x40FA40)
-const CPU_FORCE_ANY_HOLD_T: float = 10.0  # possession timer (0x40FAB6)
+# Free-hit taker only (ready flag + dead-ball timer 0x45F840): forced pass / shot / either.
+const CPU_FORCE_PASS_HOLD_T: float = 6.5  # 0x40F91E
+const CPU_FORCE_SHOT_HOLD_T: float = 7.5  # 0x40FA40
+const CPU_FORCE_ANY_HOLD_T: float = 10.0  # 0x40FAB6
 
 
 ## Shot hold = 0.3 + 0.0583*dist_to_goal, max 0.99 (0x40FACD).

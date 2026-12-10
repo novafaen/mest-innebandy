@@ -60,9 +60,11 @@ const FORM_HOME: Array[Vector3] = [
 ## CLASSIC-APPROX: the original has no bar; hold time is unbounded but every formula caps
 ## out at ~1.1 s, so 1.2 s maps the whole useful range.
 const CLASSIC_FULL_HOLD: float = 1.2
-## Classic human tackle is a button press; the original measures how long button 2 was held.
-## CLASSIC-APPROX: a tap is treated as this hold time.
+## Classic human tackle hold when the tackle comes from somewhere without a held button.
 const CLASSIC_HUMAN_TACKLE_HOLD: float = 0.5
+## Classic: human pass / tackle fire on button release with the held time (0x40D9A0..0x40DA02),
+## like the original. Keys: "p1_pass", "p1_tackle", "p2_pass", "p2_tackle" -> press time (ms).
+var _classic_btn_down: Dictionary = {}
 var _classic_stats_key: String = ""
 # Classic restarts: centre faceoff duel or free hit (match_phase 3 / 1-2 in the original).
 var _duel_active: bool = false
@@ -497,14 +499,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		if tap1 != Vector2.ZERO:
 			_p1_ctrl.register_direction_tap(tap1)
 
-		if event.is_action_pressed("p1_pass"):
+		if GameState.is_classic_mode():
+			_classic_human_buttons(event, "p1", 0, _p1_ctrl)
+		elif event.is_action_pressed("p1_pass"):
 			_handle_pass_or_switch(0, _p1_ctrl, _get_move_vec("p1"))
 		if event.is_action_pressed("p1_shoot"):
 			if _ball.owner_player == _p1_ctrl:
 				_p1_charging = true
 				_p1_charge = 0.0
 				BugReporter.log_event("input", "charge_start", {"slot": 1, "player": _p1_ctrl.get_debug_id()})
-			else:
+			elif not GameState.is_classic_mode():
 				_handle_tackle(_p1_ctrl)
 		if event.is_action_released("p1_shoot") and _p1_charging:
 			_release_shot(_p1_ctrl, _p1_charge, _get_move_vec("p1"))
@@ -532,19 +536,39 @@ func _unhandled_input(event: InputEvent) -> void:
 			if tap2 != Vector2.ZERO:
 				_p2_ctrl.register_direction_tap(tap2)
 
-			if event.is_action_pressed("p2_pass"):
+			if GameState.is_classic_mode():
+				_classic_human_buttons(event, "p2", 1, _p2_ctrl)
+			elif event.is_action_pressed("p2_pass"):
 				_handle_pass_or_switch(1, _p2_ctrl, _get_move_vec("p2"))
 			if event.is_action_pressed("p2_shoot"):
 				if _ball.owner_player == _p2_ctrl:
 					_p2_charging = true
 					_p2_charge = 0.0
 					BugReporter.log_event("input", "charge_start", {"slot": 2, "player": _p2_ctrl.get_debug_id()})
-				else:
+				elif not GameState.is_classic_mode():
 					_handle_tackle(_p2_ctrl)
 			if event.is_action_released("p2_shoot") and _p2_charging:
 				_release_shot(_p2_ctrl, _p2_charge, _get_move_vec("p2"))
 				_p2_charging = false
 				_p2_charge = 0.0
+
+
+## Classic human pass (pass button) and tackle (shoot button without the ball): the action
+## fires on release with the time the button was held, as in the original.
+func _classic_human_buttons(event: InputEvent, slot: String, side: int, ctrl: FieldPlayer) -> void:
+	var now: int = Time.get_ticks_msec()
+	if event.is_action_pressed(slot + "_pass"):
+		_classic_btn_down[slot + "_pass"] = now
+	elif event.is_action_released(slot + "_pass") and _classic_btn_down.has(slot + "_pass"):
+		var hold: float = (now - int(_classic_btn_down[slot + "_pass"])) / 1000.0
+		_classic_btn_down.erase(slot + "_pass")
+		_handle_pass_or_switch(side, ctrl, _get_move_vec(slot), hold)
+	if event.is_action_pressed(slot + "_shoot") and _ball.owner_player != ctrl:
+		_classic_btn_down[slot + "_tackle"] = now
+	elif event.is_action_released(slot + "_shoot") and _classic_btn_down.has(slot + "_tackle"):
+		var t_hold: float = (now - int(_classic_btn_down[slot + "_tackle"])) / 1000.0
+		_classic_btn_down.erase(slot + "_tackle")
+		_handle_tackle(ctrl, t_hold)
 
 
 func _toggle_pause(pause: bool) -> void:
@@ -1154,10 +1178,13 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 				lead.y = 0.0
 				pass_dir = lead.normalized() if lead.length() > 0.05 else dir
 				pass_spd = clampf(lead.length() * 0.95 + 10.5, 12.5, 22.0)
-			if side == 0 and not _is_ai_vs_ai():
-				_set_p1_controlled(best_mate)
-			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
-				_set_p2_controlled(best_mate)
+			# Classic keeps control on the passer until someone receives (0x40EEEC skips the
+			# switch; 0x411AE9 selects the receiver).
+			if not GameState.is_classic_mode():
+				if side == 0 and not _is_ai_vs_ai():
+					_set_p1_controlled(best_mate)
+				elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+					_set_p2_controlled(best_mate)
 		_stats["passes"][side] += 1
 		actor.facing_dir = pass_dir
 		actor.trigger_shot_anim("shotlow")
@@ -1176,8 +1203,9 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 		if randf() < 0.35:
 			AudioManager.play_commentator("pass")
 	else:
-		# Switch to teammate closest to ball
-		var next_fp: FieldPlayer = _find_closest_player(mates, _ball.position, actor)
+		# Switch to teammate closest to ball (Classic 0x40EF17: closest field player overall,
+		# which may be the current one)
+		var next_fp: FieldPlayer = _find_closest_player(mates, _ball.position, null if GameState.is_classic_mode() else actor)
 		if next_fp != null:
 			BugReporter.log_event("player", "switch_player", {
 				"from": actor.get_debug_id(),
@@ -1324,9 +1352,9 @@ func _classic_threat_for(fp: FieldPlayer) -> Array:
 
 ## CPU carrier decision, 0x40F855..0x40FB1A: first teammate (index order) whose lane is
 ## open (ClassicRules.pass_lane_open), within ~100 deg of the facing and 14 m -> pass;
-## otherwise shoot when in front of the goal line and within 10.4 m of the goal.
-## CLASSIC-APPROX: the original loop also considers the own keeper as a pass target, and
-## gates the 10.4 m shot on a timer (0x44C0E8 < 3.5) whose meaning is not decoded.
+## otherwise shoot when in front of the goal line and within 14.4 m of the goal, or from
+## anywhere in the last 3.5 s of a period (not in sudden death).
+## CLASSIC-APPROX: the original loop also considers the own keeper as a pass target.
 func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, threat: Array) -> void:
 	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
 	var face := Vector2(fp.facing_dir.x, fp.facing_dir.z)
@@ -1344,7 +1372,8 @@ func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, 
 		_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(dist), m)
 		return
 	var d_goal: float = fp.position.distance_to(goal_pos)
-	if absf(fp.position.z) < ClassicRules.GOAL_LINE_Z and d_goal < ClassicRules.CPU_SHOOT_DIST:
+	var desperate: bool = not _sudden_death and _clock < ClassicRules.CPU_DESPERATION_TIME
+	if absf(fp.position.z) < ClassicRules.GOAL_LINE_Z and (d_goal < ClassicRules.CPU_SHOOT_DIST or desperate):
 		_classic_start_cpu_button(fp, 0, ClassicRules.cpu_shot_hold(d_goal))
 
 
@@ -1473,6 +1502,9 @@ func _classic_step_faceoff_duel(delta: float) -> void:
 		AudioManager.play_sfx("whist", -2.0)
 		BugReporter.log_event("match", "faceoff_whistle", {"period": _period})
 	_duel_t += delta
+	# 0x40B7C0: the period clock runs during a centre faceoff once the referee has whistled.
+	if not _sudden_death:
+		_clock = maxf(0.0, _clock - delta)
 	for side in range(2):
 		if _classic_side_is_human(side):
 			continue

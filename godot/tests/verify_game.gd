@@ -343,5 +343,32 @@ func _run_classic_checks() -> void:
 	match_node.queue_free()
 	await get_tree().process_frame
 
+	# Human pass fires on release with the held time (0x40D9A0); control stays on the passer.
+	GameState.game_mode = GameState.GameMode.FRIENDLY_1P
+	var m1: Node3D = match_scene.instantiate()
+	get_tree().root.add_child(m1)
+	await get_tree().process_frame
+	m1._phase = m1.MatchPhase.PLAYING
+	var passer: FieldPlayer = m1._p1_ctrl
+	var b1: FloorballBall = m1._ball
+	b1.owner_player = passer
+	b1.last_touch_team = 0
+	var ev := InputEventAction.new()
+	ev.action = "p1_pass"
+	ev.pressed = true
+	m1._unhandled_input(ev)
+	await _wait_seconds(0.4)
+	var ev_up := InputEventAction.new()
+	ev_up.action = "p1_pass"
+	ev_up.pressed = false
+	m1._unhandled_input(ev_up)
+	var p_spd: float = Vector2(b1.vel.x, b1.vel.z).length()
+	var lo: float = ClassicRules.pass_speed(passer.classic_stats, 0.35)
+	var hi: float = ClassicRules.pass_speed(passer.classic_stats, 0.6)
+	_assert(b1.owner_player == null and p_spd > lo - 0.5 and p_spd < hi + 0.5 and m1._p1_ctrl == passer,
+		"[classic] human pass on release uses hold time (%.2f m/s, %.2f..%.2f)" % [p_spd, lo, hi])
+	m1.queue_free()
+	await get_tree().process_frame
+
 	GameState.gameplay_mode = prev_gameplay
 	GameState.game_mode = prev_game_mode
