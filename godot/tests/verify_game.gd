@@ -135,6 +135,14 @@ func _run_verification(label: String, expect_original_audio: bool) -> void:
 	var match_scene: PackedScene = load("res://scenes/match.tscn")
 	var match_node: Node3D = match_scene.instantiate()
 	get_tree().root.add_child(match_node)
+	# A parse error in the match script leaves a bare Node3D; fail loudly instead of
+	# silently skipping every match check.
+	var script_ok: bool = match_node.has_method("_logic_step")
+	_assert(script_ok, "match script loaded")
+	if not script_ok:
+		print("VERIFICATION FAILED: match script did not load")
+		get_tree().quit(1)
+		return
 
 	# Let faceoff finish and run a few physics frames
 	match_node._phase_timer = 0.05

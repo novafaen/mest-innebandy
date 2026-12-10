@@ -23,6 +23,11 @@ var classic_speed_cap: float = -1.0
 ## Reaction snapshots of the angle player -> ball (0x451840 via buffer 0x44C680); see
 ## ClassicRules.KEEPER_SNAPSHOT_PERIOD. Angle in the original's convention (cos, sin) in x/z.
 var snap_latest: float = 0.0
+## Classic wanted heading 0x4517D0 of a CPU carrier (original convention), used to pick the
+## pass receiver on release (0x40EB77).
+var classic_wanted_heading: float = 0.0
+## Classic possession time 0x451850: counts while this player holds the ball (0x410F3B).
+var classic_possession_t: float = 0.0
 var snap_prev: float = 0.0
 var home_anchor: Vector3 = Vector3.ZERO  # formation base position when defending
 

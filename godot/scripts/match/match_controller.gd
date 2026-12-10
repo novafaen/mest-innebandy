@@ -76,6 +76,8 @@ const FORM_HOME: Array[Vector3] = [
 const CLASSIC_FULL_HOLD: float = ClassicRules.MAX_HOLD
 ## Reaction snapshot clock (buffer 0x44C680, ClassicRules.KEEPER_SNAPSHOT_PERIOD).
 var _snap_clock: float = 0.0
+## Restart kind: true = foul free hit (match_phase 2), false = ball out (match_phase 1).
+var _restart_is_foul: bool = false
 ## One-timer state per team (see ClassicRules.ONE_TIMER_*): armed flag 0x45F820, timer 0x45E2C0.
 var _one_timer_armed: Array = [false, false]
 var _one_timer_t: Array = [0.0, 0.0]
@@ -842,11 +844,14 @@ func _step_playing_tick(delta: float) -> void:
 			p.take_snapshot(_ball.position)
 		_home_keeper.take_snapshot(_ball.position)
 		_away_keeper.take_snapshot(_ball.position)
+	for p in _home_players + _away_players:
+		p.classic_possession_t = p.classic_possession_t + delta if _ball.owner_player == p else 0.0
 	if _dead_ball:
 		_classic_step_dead_ball(delta)
 		if _phase != MatchPhase.PLAYING:
 			return
 	_step_all_players(delta)
+	_ball.goals_enabled = not _dead_ball
 	if _dead_ball and not _dead_placed:
 		_ball.vel = Vector3.ZERO
 	else:
@@ -1078,12 +1083,17 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 	if _ball.owner_player == fp and is_classic_ai:
 		fp.ai_tackle_timer = 0.0
 		var c_threat: Array = _classic_threat_for(fp)
-		if fp.cpu_btn < 0:
-			_classic_cpu_carrier_decide(fp, side, goal_pos, c_threat)
+		# 0x40F6C1..0x40F7A5: dribble heading first, then the decisions.
 		var c_goal := Vector3(0.0, 0.0, attack_z * ClassicRules.GOAL_LINE_Z)
-		var c_sector: int = ClassicRules.dribble_sector(c_threat, ClassicRules.sector_of(fp.position, c_goal),
-				absf(fp.position.z) > ClassicRules.GOAL_LINE_Z)
+		var goal_sector: int = ClassicRules.sector_of(fp.position, c_goal)
+		var behind: bool = absf(fp.position.z) > ClassicRules.GOAL_LINE_Z \
+				and fp.position.distance_to(c_goal) < ClassicRules.DRIBBLE_BEHIND_GOAL_DIST
+		var c_sector: int = ClassicRules.dribble_sector(c_threat, goal_sector, behind)
 		var c_dir: Vector3 = ClassicRules.sector_dir(c_sector)
+		fp.classic_wanted_heading = float(c_sector) * TAU / ClassicRules.SECTORS
+		if fp.cpu_btn < 0:
+			var k: int = posmod(c_sector - goal_sector + 16, ClassicRules.SECTORS) - 16
+			_classic_cpu_carrier_decide(fp, side, goal_pos, c_threat, k)
 		fp.set_ai_state("CARRY_DRIVE" if fp.cpu_btn < 0 else ("CARRY_SHOOT" if fp.cpu_btn == 0 else "CARRY_PASS"), fp.position + c_dir * 3.0)
 		return c_dir
 
@@ -1572,11 +1582,10 @@ func _classic_tick_cpu_button(fp: FieldPlayer, side: int, delta: float) -> bool:
 		0:
 			_release_shot(fp, 0.0, Vector3.ZERO, hold)
 		1:
-			var aim := Vector3.ZERO
-			if target is Node3D:
-				aim = (target as Node3D).position - fp.position
-				aim.y = 0.0
-			_handle_pass_or_switch(side, fp, aim.normalized() if aim.length() > 0.01 else fp.facing_dir, hold)
+			# 0x40EB77: the receiver is picked from the carrier's wanted heading (his dribble
+			# direction), not from the mate that triggered the press.
+			var a: float = fp.classic_wanted_heading
+			_handle_pass_or_switch(side, fp, Vector3(cos(a), 0.0, sin(a)), hold)
 		2:
 			_handle_tackle(fp, hold)
 	return true
@@ -1597,27 +1606,41 @@ func _classic_threat_for(fp: FieldPlayer) -> Array:
 ## itself then goes to the field player best aligned with that direction (0x40EB15).
 ## A free-hit taker past 6.5 s passes to the first mate that fails the normal test
 ## (0x40F904 sits inside the loop), which in practice is the keeper's direction.
-func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, threat: Array) -> void:
+func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, threat: Array, dribble_k: int) -> void:
 	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
-	var face := Vector2(fp.facing_dir.x, fp.facing_dir.z)
 	var free_hit: bool = _dead_ball and _dead_ready
-	var forced_pass: bool = free_hit and _dead_t > ClassicRules.CPU_FORCE_PASS_HOLD_T
-	var candidates: Array[Node3D] = [_home_keeper if side == 0 else _away_keeper]
-	candidates.append_array(mates)
-	for m in candidates:
-		if m == fp:
-			continue
-		var to_m := Vector2(m.position.x - fp.position.x, m.position.z - fp.position.z)
-		var dist: float = to_m.length()
-		var ok: bool = ClassicRules.pass_lane_open(threat, ClassicRules.sector_of(fp.position, m.position), side) \
-				and absf(face.angle_to(to_m)) < ClassicRules.CPU_PASS_MAX_ANGLE \
-				and dist < ClassicRules.CPU_PASS_MAX_DIST
-		if ok or forced_pass:
-			_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(dist), m)
+	var f: float = 1.0
+	if free_hit and _restart_team == side:
+		# 0x40F7B5: decide only in the first 0.1 s of every 2 s of the restart timer, with f 1.5.
+		if fmod(_dead_t, ClassicRules.CPU_RESTART_DECIDE_PERIOD) >= ClassicRules.CPU_RESTART_DECIDE_WINDOW:
 			return
+		# CLASSIC-APPROX: the original also runs the taker at stat5 * 8 * 1.5 on these ticks
+		# (0x40F50C); that speed factor is not applied here.
+		f = ClassicRules.CPU_RESTART_F
+	var in_front: bool = absf(fp.position.z) < ClassicRules.GOAL_LINE_Z
+	# 0x40F7F1: open play, open dribble lane, in front of the goal line, held <= 4 s -> no pass.
+	var skip_pass: bool = not free_hit and absi(dribble_k) <= ClassicRules.CPU_NO_PASS_MAX_K \
+			and in_front and fp.classic_possession_t <= ClassicRules.CPU_NO_PASS_POSSESSION_T
+	# 0x40F904: forced pass after 6.5 s only on a ball-out restart (match_phase 1).
+	var forced_pass: bool = free_hit and not _restart_is_foul and _dead_t > ClassicRules.CPU_FORCE_PASS_HOLD_T
+	if not skip_pass:
+		var to_goal_a: float = atan2(goal_pos.z - fp.position.z, goal_pos.x - fp.position.x)
+		var candidates: Array[Node3D] = [_home_keeper if side == 0 else _away_keeper]
+		candidates.append_array(mates)
+		for m in candidates:
+			if m == fp:
+				continue
+			var to_m := Vector2(m.position.x - fp.position.x, m.position.z - fp.position.z)
+			var dist: float = to_m.length()
+			var lane: float = atan2(to_m.y, to_m.x)
+			var ok: bool = ClassicRules.pass_lane_open(threat, ClassicRules.sector_of(fp.position, m.position), side, f) \
+					and absf(wrapf(to_goal_a - lane, -PI, PI)) < ClassicRules.CPU_PASS_MAX_ANGLE \
+					and dist < ClassicRules.CPU_PASS_MAX_DIST * f
+			if ok or forced_pass:
+				_classic_start_cpu_button(fp, 1, ClassicRules.cpu_pass_hold(dist), m)
+				return
 	var d_goal: float = fp.position.distance_to(goal_pos)
 	var desperate: bool = not _sudden_death and _clock < ClassicRules.CPU_DESPERATION_TIME
-	var in_front: bool = absf(fp.position.z) < ClassicRules.GOAL_LINE_Z
 	if (in_front and (d_goal < ClassicRules.CPU_SHOOT_DIST or desperate
 			or (free_hit and _dead_t > ClassicRules.CPU_FORCE_SHOT_HOLD_T))) \
 			or (free_hit and _dead_t > ClassicRules.CPU_FORCE_ANY_HOLD_T):
@@ -1660,7 +1683,8 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 	AudioManager.play_sfx("slash", -4.0)
 	var outcome: String = "miss"
 	var carrier: FieldPlayer = _ball.owner_player as FieldPlayer
-	if carrier != null and carrier.team_side != actor.team_side \
+	# 0x40E586: no tackle while a restart is on (0x45E180).
+	if carrier != null and not _dead_ball and carrier.team_side != actor.team_side \
 			and Vector2(_ball.position.x - actor.position.x, _ball.position.z - actor.position.z).length() < ClassicRules.TACKLE_REACH:
 		var actor_cpu: bool = not _classic_side_is_human(actor.team_side)
 		if ClassicRules.tackle_connects(actor.classic_stats, hold, actor_cpu, _classic_side_holding(carrier.team_side)):
@@ -1688,7 +1712,7 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 					# (0x40E91D: 1 - last touch, which is the tackler after the poke).
 					outcome = "foul"
 					AudioManager.play_sfx("whist", -2.0)
-					_classic_begin_dead_ball(ClassicRules.faceoff_spot(foul_spot), carrier.team_side)
+					_classic_begin_dead_ball(ClassicRules.faceoff_spot(foul_spot), carrier.team_side, true)
 	BugReporter.log_event("player", "tackle", {
 		"actor": actor.get_debug_id(),
 		"hit": outcome != "miss",
@@ -1698,7 +1722,7 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 	})
 
 
-## Obstacle lists for ClassicRules.apply_avoidance (0x4107AE..0x410A18).
+## Obstacle lists for ClassicRules.apply_avoidance (0x41074C..0x410B32).
 func _classic_build_avoidance() -> void:
 	var everyone: Array = []
 	everyone.append_array(_home_players)
@@ -1708,17 +1732,29 @@ func _classic_build_avoidance() -> void:
 	var owner_team: int = -1
 	if _ball.owner_player != null and _ball.owner_player.has_method("get_team_side"):
 		owner_team = _ball.owner_player.get_team_side()
+	var restart_on: bool = _dead_ball or (_phase == MatchPhase.FACEOFF and _duel_active)
 	for fp in _home_players + _away_players:
 		var obs: Array = []
-		var controlled: Node = _p1_ctrl if fp.team_side == 0 else (_p2_ctrl if GameState.game_mode == GameState.GameMode.FRIENDLY_2P else null)
+		fp.classic_speed_cap = -1.0
+		fp.classic_avoid = obs
+		# 0x410776..0x4107A8: the selected player taking the restart (both centres at a
+		# centre faceoff) skips the whole avoidance pass.
+		var is_taker: bool = fp == _dead_walker[fp.team_side] and (_restart_team < 0 or _restart_team == fp.team_side)
+		if restart_on and is_taker:
+			continue
+		var selected: Node = _classic_selected(fp.team_side)
 		for other in everyone:
 			if other == fp:
 				continue
 			var d: float = Vector2(other.position.x - fp.position.x, other.position.z - fp.position.z).length()
-			if d < ClassicRules.AVOID_PLAYER_R or (other == controlled and d < ClassicRules.AVOID_CONTROLLED_R):
+			# 0x4107D9: anyone within 0.8 m; the own team's selected player within 2.4 m.
+			if d < ClassicRules.AVOID_PLAYER_R or (other == selected and d < ClassicRules.AVOID_CONTROLLED_R):
 				obs.append(other.position)
+		# 0x4108F8: a goal within 2 m; both goals at any distance while the opposing keeper
+		# holds the ball (owner index 0) and the player is within 3.5 m of the goal his team
+		# attacks (field 0x451828 - 8*team).
 		var attack_goal := Vector3(0.0, 0.0, ClassicRules.GOAL_LINE_Z * (1.0 if fp.team_side == 0 else -1.0))
-		var near_attack: bool = owner_team >= 0 and owner_team != fp.team_side \
+		var near_attack: bool = owner_team == 1 - fp.team_side and _ball.owner_player is Goalkeeper \
 				and Vector2(fp.position.x - attack_goal.x, fp.position.z - attack_goal.z).length() < ClassicRules.AVOID_GOAL_DEFEND_R
 		for gz in [-ClassicRules.GOAL_LINE_Z, ClassicRules.GOAL_LINE_Z]:
 			var g := Vector3(0.0, 0.0, gz)
@@ -1726,16 +1762,13 @@ func _classic_build_avoidance() -> void:
 				obs.append(g)
 		# 0x410A67: during a restart everyone but the taker steers clear of the ball and
 		# walks at most 1.5 m/s inside 3.5 m.
-		fp.classic_speed_cap = -1.0
-		var is_taker: bool = fp == _dead_walker[fp.team_side] and (_restart_team < 0 or _restart_team == fp.team_side)
-		if _dead_ball and not is_taker \
-				and Vector2(_ball.position.x - fp.position.x, _ball.position.z - fp.position.z).length() < ClassicRules.RESTART_CLEAR_R:
+		if _dead_ball and Vector2(_ball.position.x - fp.position.x, _ball.position.z - fp.position.z).length() < ClassicRules.RESTART_CLEAR_R:
 			obs.append(Vector3(_ball.position.x, 0.0, _ball.position.z))
 			fp.classic_speed_cap = ClassicRules.RESTART_CLEAR_SPEED
-		fp.classic_avoid = obs
 
 
-func _classic_begin_dead_ball(spot: Vector3, team: int) -> void:
+func _classic_begin_dead_ball(spot: Vector3, team: int, is_foul: bool = false) -> void:
+	_restart_is_foul = is_foul
 	_dead_ball = true
 	_dead_t = 0.0
 	_dead_placed = false

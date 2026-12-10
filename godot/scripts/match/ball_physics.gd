@@ -23,6 +23,9 @@ var last_touch_player: Node = null
 var pickup_cooldown: float = 0.0
 var is_shot_in_flight: bool = false
 var goal_locked: bool = false
+## Classic: no goal can be scored while a restart is on (0x4121F1: dead flag 0x45E28C skips
+## straight to the cage walls). Set by the match controller.
+var goals_enabled: bool = true
 ## Seconds since the ball was last released (0 = not in flight). Original 0x462FC0.
 var flight_time: float = 0.0
 ## Always-running clock for the reception re-roll rhythm (flight_time stops at rest).
@@ -371,7 +374,7 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 				scored = absf(lerpf(prev_pos.x, position.x, t)) < half_w
 			else:
 				scored = absf(position.x) < GOAL_HALF_W - 0.04 and position.y < GOAL_H - 0.04
-			if scored:
+			if scored and goals_enabled:
 				var scoring_team: int = 1 if defending_team == 0 else 0
 				var top_corner: bool = position.y > 0.65 or absf(position.x) > 0.45
 				goal_locked = true

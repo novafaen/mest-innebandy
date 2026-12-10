@@ -319,13 +319,16 @@ static func build_threat_table(carrier_pos: Vector3, opponents: Array) -> Array:
 
 
 ## Pass lane open, 0x40F898: preference of the (team-relative) sector beats its threat.
-static func pass_lane_open(threat: Array, sector: int, team: int) -> bool:
-	return float(PASS_PREF[posmod(sector - team * 16, SECTORS)]) > float(threat[sector])
+## f = 1 in open play, 1.5 on a restart taker's decision ticks (0x40F7D2, 0x40F89F).
+static func pass_lane_open(threat: Array, sector: int, team: int, f: float = 1.0) -> bool:
+	return float(PASS_PREF[posmod(sector - team * 16, SECTORS)]) * f > float(threat[sector])
 
 
 ## Dribble direction, 0x40F6E6..0x40F7A0: search out from the goal sector (+8 sectors when
-## behind the goal line) for threat < 0.14; the offset found is applied to the goal sector
-## itself (as coded). With nothing open after 16 steps the result is goal sector + 16.
+## within 6 m of the attacked goal *and* behind its line, 0x40F6C1) for threat < 0.14; the
+## offset found is applied to the goal sector itself (as coded). With nothing open after
+## 16 steps the result is goal sector + 16.
+const DRIBBLE_BEHIND_GOAL_DIST: float = 6.0
 static func dribble_sector(threat: Array, goal_sector: int, behind_goal_line: bool) -> int:
 	var start: int = goal_sector + (8 if behind_goal_line else 0)
 	var k: int = 0
@@ -536,7 +539,18 @@ const CPU_SHOOT_DIST: float = 14.4
 const CPU_SHOOT_DIST_FLAG: float = 10.4   # rink_length * 0.26, unused (flag never set)
 const CPU_DESPERATION_TIME: float = 3.5
 const CPU_PASS_MAX_DIST: float = 14.0     # rink_width * 0.7 (0x40F8E1)
-const CPU_PASS_MAX_ANGLE: float = 1.7524  # 0x40F8C4: 1.193e9 units ~ 100.4 deg
+## 0x40F8C4: 1.19304647e9 units = 100 deg, measured from the angle to the attacked goal
+## (0x451834 - 4*team), not from the facing.
+const CPU_PASS_MAX_ANGLE: float = 1.19304647e9 * TAU / 4294967296.0
+## 0x40F7F1: in open play, a carrier with an open dribble lane (|k| <= 3) in front of the
+## goal line who has held the ball <= 4 s (0x451850, possession time) skips the pass loop.
+const CPU_NO_PASS_MAX_K: int = 3
+const CPU_NO_PASS_POSSESSION_T: float = 4.0
+## 0x40F7B5: a restart taker decides only while int(10 t) % 20 == 0 (t = restart timer
+## 0x45F840), i.e. the first 0.1 s of every 2 s, and then with f = 1.5.
+const CPU_RESTART_DECIDE_PERIOD: float = 2.0
+const CPU_RESTART_DECIDE_WINDOW: float = 0.1
+const CPU_RESTART_F: float = 1.5
 # Free-hit taker only (ready flag + dead-ball timer 0x45F840): forced pass / shot / either.
 const CPU_FORCE_PASS_HOLD_T: float = 6.5  # 0x40F91E
 const CPU_FORCE_SHOT_HOLD_T: float = 7.5  # 0x40FA40

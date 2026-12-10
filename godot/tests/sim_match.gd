@@ -45,6 +45,10 @@ func _ready() -> void:
 	var prev_period: int = GameState.period_seconds
 	GameState.game_mode = GameState.GameMode.FRIENDLY_1P if _idle_human else GameState.GameMode.AI_VS_AI
 	GameState.period_seconds = 3600
+	if "--swap" in OS.get_cmdline_user_args():
+		var t: int = GameState.home_team_idx
+		GameState.home_team_idx = GameState.away_team_idx
+		GameState.away_team_idx = t
 	var stalls: int = 0
 	var t0: int = Time.get_ticks_msec()
 	for gp in _modes:
