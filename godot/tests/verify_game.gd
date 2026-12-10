@@ -165,6 +165,11 @@ func _run_verification(label: String, expect_original_audio: bool) -> void:
 		"[%s] Entered GOAL_CELEBRATION phase" % label)
 	await _wait_seconds(0.2)
 	await _save_shot("goal_capture.png")
+	# The net catches the ball: it must still be inside the cage a second later.
+	await _wait_seconds(1.0)
+	var bp: Vector3 = match_node._ball.position
+	_assert(bp.z > 16.4 and bp.z < 17.25 and absf(bp.x) < 0.85,
+		"[%s] ball stays in the net after the goal (%s)" % [label, bp])
 	match_node.queue_free()
 	await get_tree().process_frame
 
@@ -470,6 +475,20 @@ func _run_classic_checks() -> void:
 	_assert(b1.owner_player == null and p_spd > lo - 0.5 and p_spd < hi + 0.5 and m1._p1_ctrl == passer,
 		"[classic] human pass on release uses hold time (%.2f m/s, %.2f..%.2f)" % [p_spd, lo, hi])
 	m1.queue_free()
+	await get_tree().process_frame
+
+	# Human centre faceoff: while the restart is not ready the CPU walks the human's selected
+	# player in too (0x40D86A -> 0x40E13B), so the duel starts without touching anything.
+	var m2: Node3D = match_scene.instantiate()
+	get_tree().root.add_child(m2)
+	await _wait_seconds(ClassicRules.FACEOFF_DELAY + 0.3)
+	var banner_off: bool = not m2._hud._banner_panel.visible
+	var hd_start: int = Time.get_ticks_msec()
+	while not m2._duel_active and Time.get_ticks_msec() - hd_start < 8000:
+		await get_tree().process_frame
+	_assert(banner_off and m2._duel_active,
+		"[classic] human centre faceoff: banner off (%s), human's centre walked in by himself, duel (%s)" % [banner_off, m2._duel_active])
+	m2.queue_free()
 	await get_tree().process_frame
 
 	GameState.gameplay_mode = prev_gameplay

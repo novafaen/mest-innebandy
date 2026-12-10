@@ -39,6 +39,17 @@ var _ai_decision_t: float = 0.0
 var _cpu_shoot_delay: Array[float] = [0.0, 0.0]
 var _cpu_pass_delay: Array[float] = [0.0, 0.0]
 var _sim_speed: float = 1.0
+## Fixed-step game loop: match logic always advances in LOGIC_DT steps, decoupled from the
+## render frame rate (same result at 40, 60 or 144 fps). Rendering shows the latest state.
+const LOGIC_HZ: float = 60.0
+const LOGIC_DT: float = 1.0 / LOGIC_HZ
+## Real-time catch-up limit per frame (times the sim speed), so a hitch never snowballs.
+const MAX_STEPS_PER_FRAME: int = 8
+var _logic_accum: float = 0.0
+## Game seconds simulated so far.
+var logic_time: float = 0.0
+## Tests/soak runs: logic steps per rendered frame regardless of wall time (0 = real time).
+var turbo_steps_per_frame: int = 0
 var _stats: Dictionary = {
 	"shots": [0, 0],
 	"saves": [0, 0],
@@ -658,10 +669,27 @@ func _process(delta: float) -> void:
 			bar_p2 = _away_keeper
 	_hud.update_player_bars(bar_p1, _p1_charge, bar_p2, _p2_charge)
 
-	var phase_delta: float = delta * (_sim_speed if _is_ai_vs_ai() else 1.0)
+	var steps: int = turbo_steps_per_frame
+	if steps <= 0:
+		var speed: float = _sim_speed if _is_ai_vs_ai() else 1.0
+		_logic_accum += delta * speed
+		steps = int(_logic_accum / LOGIC_DT)
+		var cap: int = MAX_STEPS_PER_FRAME * int(ceilf(speed))
+		if steps > cap:
+			steps = cap
+			_logic_accum = 0.0
+		else:
+			_logic_accum -= steps * LOGIC_DT
+	for _i in range(steps):
+		_logic_step(LOGIC_DT)
+		logic_time += LOGIC_DT
+	_push_ai_debug_update()
+
+
+## One fixed logic step of the whole match (phases, players, ball, keepers, clock).
+func _logic_step(phase_delta: float) -> void:
 	if _phase == MatchPhase.FACEOFF and _duel_active:
 		_classic_step_faceoff_duel(phase_delta)
-		_push_ai_debug_update()
 		return
 	if _phase == MatchPhase.FACEOFF:
 		_phase_timer -= phase_delta
@@ -672,7 +700,6 @@ func _process(delta: float) -> void:
 			# Small drop bounce
 			_ball.vel = Vector3(randf_range(-0.6, 0.6), 1.4, randf_range(-0.4, 0.4))
 			BugReporter.log_event("match", "faceoff_drop", {"period": _period})
-		_push_ai_debug_update()
 		return
 
 	if _phase == MatchPhase.GOAL_CELEBRATION:
@@ -692,7 +719,6 @@ func _process(delta: float) -> void:
 				_classic_begin_dead_ball(Vector3.ZERO, -1)
 			else:
 				_setup_faceoff(false)
-		_push_ai_debug_update()
 		return
 
 	if _phase == MatchPhase.PERIOD_BREAK:
@@ -700,20 +726,13 @@ func _process(delta: float) -> void:
 		if _is_ai_vs_ai() and _phase_timer <= 0.0:
 			_hud.hide_banner()
 			_setup_faceoff(false)
-		_push_ai_debug_update()
 		return
 
 	if _phase == MatchPhase.FULL_TIME:
-		_push_ai_debug_update()
 		return
 
 	# --- MatchPhase.PLAYING ---
-	var sub_steps: int = int(roundf(_sim_speed)) if _is_ai_vs_ai() else 1
-	for _s in range(sub_steps):
-		if _phase != MatchPhase.PLAYING:
-			break
-		_step_playing_tick(delta)
-	_push_ai_debug_update()
+	_step_playing_tick(phase_delta)
 
 
 func _push_ai_debug_update() -> void:
@@ -863,7 +882,9 @@ func _step_all_players(delta: float) -> void:
 
 	for hp in _home_players:
 		var move: Vector3 = Vector3.ZERO
-		if not ai_vs_ai and not _p1_keeper_ctrl and hp == _p1_ctrl:
+		if not ai_vs_ai and not _p1_keeper_ctrl and hp == _p1_ctrl and _classic_cpu_drives_selected():
+			move = _classic_dead_ball_move(hp, 0)
+		elif not ai_vs_ai and not _p1_keeper_ctrl and hp == _p1_ctrl:
 			move = p1_move
 			hp.set_ai_state("HUMAN_P1", hp.position + move)
 		else:
@@ -872,7 +893,10 @@ func _step_all_players(delta: float) -> void:
 
 	for ap in _away_players:
 		var move: Vector3 = Vector3.ZERO
-		if not ai_vs_ai and not _p2_keeper_ctrl and GameState.game_mode == GameState.GameMode.FRIENDLY_2P and ap == _p2_ctrl:
+		if not ai_vs_ai and not _p2_keeper_ctrl and GameState.game_mode == GameState.GameMode.FRIENDLY_2P and ap == _p2_ctrl \
+				and _classic_cpu_drives_selected():
+			move = _classic_dead_ball_move(ap, 1)
+		elif not ai_vs_ai and not _p2_keeper_ctrl and GameState.game_mode == GameState.GameMode.FRIENDLY_2P and ap == _p2_ctrl:
 			move = p2_move
 			ap.set_ai_state("HUMAN_P2", ap.position + move)
 		else:
@@ -896,6 +920,14 @@ func _step_all_players(delta: float) -> void:
 				b.position -= push
 				a.clamp_to_rink()
 				b.clamp_to_rink()
+
+
+## Classic: while the ball is dead and the restart is not ready yet, a human team's selected
+## player is driven by the CPU routine too (0x40D86A: dead flag 0x45E28C set and ready flag
+## 0x45E188 clear -> 0x40E13B calls 0x40EFD0 for him), so he walks to the faceoff / ball by
+## himself; the human takes over once the restart is ready.
+func _classic_cpu_drives_selected() -> bool:
+	return GameState.is_classic_mode() and _dead_ball and not _dead_ready
 
 
 func _find_closest_player(list: Array[FieldPlayer], pos: Vector3, exclude: FieldPlayer = null, skip_stunned: bool = false) -> FieldPlayer:
@@ -1024,7 +1056,8 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		var shoot_z: float = 8.5
 		var shoot_dist: float = 7.5
 		var in_slot: bool = in_front_of_goal and ((side == 0 and fp.position.z > shoot_z) or (side == 1 and fp.position.z < -shoot_z))
-		if in_front_of_goal and (in_slot or dist_to_goal < shoot_dist):
+		var blocker: FieldPlayer = _enhanced_shot_blocker(fp, goal_pos)
+		if in_front_of_goal and (in_slot or dist_to_goal < shoot_dist) and blocker == null:
 			if _cpu_shoot_delay[side] <= 0.0:
 				fp.set_ai_state("CARRY_SHOOT", goal_pos)
 				var aim_corner: float = randf_range(-0.55, 0.55)
@@ -1058,6 +1091,13 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		if in_own_zone and nearest_opp != null and nearest_opp.position.distance_to(fp.position) < 5.0:
 			drive_x = clampf(fp.position.x + (3.2 if fp.position.x >= nearest_opp.position.x else -3.2), -6.5, 6.5)
 		var drive_target := Vector3(drive_x, 0.0, attack_z * 12.5)
+		if blocker != null and in_front_of_goal and dist_to_goal < 9.0:
+			# Shooting lane blocked close to goal: step sideways past the blocker instead of
+			# firing into him (avoids a block -> steal -> block loop).
+			var away: float = 1.0 if fp.position.x >= blocker.position.x else -1.0
+			if absf(fp.position.x + away * 2.5) > 5.5:
+				away = -away
+			drive_target = Vector3(fp.position.x + away * 2.5, 0.0, fp.position.z)
 		var steer_target: Vector3 = _steer_around_goals(fp.position, drive_target)
 		fp.set_ai_state("CARRY_DRIVE", steer_target)
 		var drive: Vector3 = steer_target - fp.position
@@ -1092,8 +1132,11 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 			if is_classic_ai:
 				# 0x40FB5B: within 1.5 m of the carrier and tackle button idle -> hold button 2.
 				if fp.cpu_btn < 0 and fp.steal_stun_timer <= 0.0 and carrier_dist < reach:
-					var carrier_goal := Vector3(0.0, 0.0, (1.0 if carrier.team_side == 0 else -1.0) * 16.5)
-					_classic_start_cpu_button(fp, 2, ClassicRules.cpu_tackle_hold(carrier.position.distance_to(carrier_goal)), carrier)
+					# 0x40FBD6 reads the carrier's field 0x451828: his distance to the goal at
+					# z = +16.5 (goal table 0x43D2A8, 32-byte stride) whatever his team, so the
+					# away CPU tackles hardest near its own goal, the home CPU near the far one.
+					var hold_goal := Vector3(0.0, 0.0, 16.5)
+					_classic_start_cpu_button(fp, 2, ClassicRules.cpu_tackle_hold(carrier.position.distance_to(hold_goal)), carrier)
 				fp.set_ai_state("CHASE_BALL", chase_pt)
 				return d.normalized() if d.length() > 0.12 else Vector3.ZERO
 			if fp.steal_stun_timer <= 0.0 and carrier.possession_shield_timer <= 0.0 and carrier_dist < reach - 0.05 and fp.tackle_cooldown <= 0.0:
@@ -1133,6 +1176,28 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		return Vector3.ZERO
 	fp.set_ai_state("SUPPORT_MOVE", target)
 	return to_t.normalized() * 0.85
+
+
+## Enhanced: the nearest opposing field player standing in the shooting lane from the
+## carrier to the goal mouth (within 0.7 m of the line, in front of the shooter), or null.
+func _enhanced_shot_blocker(fp: FieldPlayer, goal_pos: Vector3) -> FieldPlayer:
+	var a := Vector2(fp.position.x, fp.position.z)
+	var b := Vector2(goal_pos.x, goal_pos.z)
+	var ab: Vector2 = b - a
+	var len2: float = ab.length_squared()
+	if len2 < 0.01:
+		return null
+	var best: FieldPlayer = null
+	var best_t: float = 2.0
+	for o in (_away_players if fp.team_side == 0 else _home_players):
+		var p := Vector2(o.position.x, o.position.z)
+		var t: float = (p - a).dot(ab) / len2
+		if t <= 0.0 or t >= 1.0:
+			continue
+		if (a + ab * t).distance_to(p) < 0.7 and t < best_t:
+			best_t = t
+			best = o
+	return best
 
 
 ## Classic off-ball run (0x40FCE8..0x41005D): walk to the formation-0 spot interpolated by
@@ -1206,6 +1271,16 @@ func _check_loose_ball_pickup() -> void:
 		if d < pickup_r and d < best_d:
 			best_d = d
 			best = fp
+	if best != null and _ball.is_shot_in_flight and best.team_side != _ball.last_touch_team \
+			and Vector2(_ball.vel.x, _ball.vel.z).length() > 12.0:
+		# A hard shot into a field player is a block, not a clean take: it bounces off with
+		# a random heading and becomes a loose ball.
+		var spd: float = Vector2(_ball.vel.x, _ball.vel.z).length() * randf_range(0.2, 0.4)
+		var heading: float = atan2(_ball.vel.x, _ball.vel.z) + PI + randf_range(-1.2, 1.2)
+		_ball.release_with_velocity(Vector3(sin(heading) * spd, 0.0, cos(heading) * spd), best, false)
+		BugReporter.log_event("ball", "block", {"player": best.get_debug_id()})
+		AudioManager.play_sfx("bounce", -4.0)
+		return
 	if best != null:
 		_ball.owner_player = best
 		_ball.last_touch_player = best
@@ -1665,6 +1740,8 @@ func _classic_step_dead_ball(delta: float) -> void:
 		_ball.reset_center()
 		_ball.position = Vector3(_dead_spot.x, 0.0, _dead_spot.z)
 		_ball.vel = Vector3.ZERO
+		# The banner would hide the spot once the ball is out.
+		_hud.hide_banner()
 	if _dead_placed and _restart_team < 0 and _dead_t >= ClassicRules.CENTRE_FACEOFF_WAIT:
 		for side in range(2):
 			if _classic_side_is_human(side):

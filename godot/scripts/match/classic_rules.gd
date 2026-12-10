@@ -491,7 +491,8 @@ static func cpu_keeper_pass_hold(dist_to_mate: float) -> float:
 	return minf(0.99, 0.3 + 0.7 * dist_to_mate / 20.0)
 
 
-## Tackle hold = 0.25 + U*1.3*(1 - carrier_dist_to_goal/40), max 0.99 (0x40FBA5).
+## Tackle hold = 0.25 + U*1.3*(1 - d/40), max 0.99 (0x40FBA5); d is the carrier's distance
+## to the goal at z = +16.5 for both teams (field 0x451828).
 static func cpu_tackle_hold(carrier_dist_to_goal: float) -> float:
 	return minf(0.99, 0.25 + randf() * 1.3 * (1.0 - carrier_dist_to_goal / 40.0))
 

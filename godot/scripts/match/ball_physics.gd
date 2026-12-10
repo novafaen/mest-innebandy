@@ -167,6 +167,8 @@ func step_physics(delta: float) -> void:
 	# Goals check (both Z = +16.53 and Z = -16.53)
 	if not goal_locked:
 		_check_goal_collisions(prev_pos)
+	else:
+		_keep_in_net(prev_pos)
 
 	_sync_shadow()
 
@@ -302,6 +304,34 @@ static func _segments_cross(p1: Vector2, p2: Vector2, q1: Vector2, q2: Vector2) 
 	var d3: float = (p2 - p1).cross(q1 - p1)
 	var d4: float = (p2 - p1).cross(q2 - p1)
 	return ((d1 > 0.0) != (d2 > 0.0)) and ((d3 > 0.0) != (d4 > 0.0))
+
+
+## After a goal the net catches the ball. Classic: the cage walls keep running while the
+## ball is dead (0x4124F5 only needs a free ball), so the ball is mirrored back in.
+## Enhanced: clamp inside the cage and let the net soak up the speed.
+func _keep_in_net(prev_pos: Vector3) -> void:
+	var sgn: float = 1.0 if position.z >= 0.0 else -1.0
+	if GameState.is_classic_mode():
+		if owner_player == null:
+			_classic_cage_walls(prev_pos, sgn * ClassicRules.GOAL_LINE_Z, sgn * ClassicRules.GOAL_BACK_Z)
+		return
+	if absf(prev_pos.z) < GOAL_Z:
+		return
+	var lim_x: float = GOAL_HALF_W - BALL_R
+	if absf(position.x) > lim_x:
+		position.x = signf(position.x) * lim_x
+		vel.x = -vel.x * 0.2
+	var lim_z: float = GOAL_BACK_Z - BALL_R
+	if absf(position.z) > lim_z:
+		position.z = sgn * lim_z
+		vel.z = -vel.z * 0.2
+	elif absf(position.z) < GOAL_Z + BALL_R:
+		# Do not let a rebound off the back roll out over the goal line again.
+		position.z = sgn * (GOAL_Z + BALL_R)
+		vel.z = 0.0
+	if position.y > GOAL_H - BALL_R:
+		position.y = GOAL_H - BALL_R
+		vel.y = minf(vel.y, 0.0)
 
 
 func _check_goal_collisions(prev_pos: Vector3) -> void:
