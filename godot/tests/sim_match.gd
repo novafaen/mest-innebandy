@@ -23,6 +23,9 @@ func _ready() -> void:
 		var counts: Dictionary = {}
 		for e in BugReporter._events:
 			var k: String = "%s.%s" % [e.get("cat", "?"), e.get("act", "?")]
+			if k == "player.pass":
+				var to: String = str(e.get("data", {}).get("to", ""))
+				k += ":" + ("keeper" if to.contains("GK") or to.contains("MV") else ("heading" if to == "heading" else "mate"))
 			if k.ends_with("state_change"):
 				k += ":" + str(e.get("data", {}).get("to", ""))
 			counts[k] = int(counts.get(k, 0)) + 1

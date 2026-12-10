@@ -375,6 +375,25 @@ func _run_classic_checks() -> void:
 	match_node.queue_free()
 	await get_tree().process_frame
 
+	# Pass receiver (0x40EB15): least heading deviation among safe lanes; a blocked lane is
+	# skipped; held pass leads a running receiver (0x40ED1E).
+	var pr_a := Node3D.new()
+	var pr_b := Node3D.new()
+	pr_a.position = Vector3(5.0, 0.0, 1.0)   # 11 deg off a +x heading
+	pr_b.position = Vector3(0.0, 0.0, 5.0)   # 90 deg off
+	var safe: Array = []
+	safe.resize(ClassicRules.SECTORS)
+	safe.fill(0.0)
+	var r_pick: Node3D = ClassicRules.pass_receiver(Vector3.ZERO, 0.0, [pr_b, pr_a], safe, null)
+	var blocked: Array = safe.duplicate()
+	blocked[ClassicRules.sector_of(Vector3.ZERO, pr_a.position)] = 1.0
+	var r_pick2: Node3D = ClassicRules.pass_receiver(Vector3.ZERO, 0.0, [pr_b, pr_a], blocked, null)
+	var lead_h: float = ClassicRules.pass_lead_heading(0.0, Vector3(0.0, 0.0, 8.0), 10.0, 15.0)
+	_assert(r_pick == pr_a and r_pick2 == pr_b and lead_h > 0.0 and is_equal_approx(lead_h, PI * 0.5 * 0.04 * 8.0 * 1.0 / (1.0 + 15.0 / 19.6)),
+		"[classic] pass receiver by heading/risk and lead (%.3f rad)" % lead_h)
+	pr_a.free()
+	pr_b.free()
+
 	# Off-ball formation 0 (0x43D2D0 / 0x40FCE8): ball at centre, nobody owning -> t = 0.5.
 	var f_t: float = ClassicRules.formation_t(0.0, 0, -1, false)
 	var f0: Vector3 = ClassicRules.formation_target(0, 1, 0, f_t, 0.0)

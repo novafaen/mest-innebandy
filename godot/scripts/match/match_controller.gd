@@ -425,8 +425,7 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO)
 	# Place players around center circle for clean faceoff
 	var face_home := [Vector3(-3.0, 0.0, -7.5), Vector3(3.0, 0.0, -7.5), Vector3(0.0, 0.0, -0.9), Vector3(-4.2, 0.0, -1.8), Vector3(4.2, 0.0, -1.8)]
 	for i in range(5):
-		# CLASSIC-APPROX: where the original lines players up for an off-centre restart is
-		# not decoded; we shift the centre formation to the spot.
+		# Enhanced restart: centre formation shifted to the spot (Classic walks, see below).
 		_home_players[i].position = face_home[i] + Vector3(spot.x, 0.0, spot.z)
 		_home_players[i].vel = Vector3.ZERO
 		_home_players[i].facing_dir = Vector3(0.0, 0.0, 1.0)
@@ -1225,6 +1224,9 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 		# Find best teammate aligned with aim_vec (forgiving cone on KID_EASY)
 		var dir: Vector3 = aim_vec if aim_vec.length() > 0.2 else actor.facing_dir
 		dir = Vector3(dir.x, 0.0, dir.z).normalized()
+		if GameState.is_classic_mode():
+			_classic_release_pass(side, actor, dir, hold)
+			return
 		var best_mate: FieldPlayer = null
 		var best_score: float = -999.0
 		for m in mates:
@@ -1243,39 +1245,23 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 		var pass_dir: Vector3 = dir
 		var pass_spd: float = 15.0
 		if best_mate != null:
-			if GameState.is_classic_mode():
-				# 0x40ECD1: hold > 0.15 s leads the receiver, else straight at him.
-				# CLASSIC-APPROX: lead amount (original 0x40ED1E uses min(0.1*dist, 1.7) and the
-				# receiver's heading) approximated with his velocity.
-				var c_aim: Vector3 = best_mate.position - actor.position
-				if hold > ClassicRules.PASS_LEAD_HOLD:
-					c_aim += best_mate.vel * minf(0.1 * c_aim.length(), 1.7) * 0.2
-				c_aim.y = 0.0
-				pass_dir = c_aim.normalized() if c_aim.length() > 0.05 else dir
-			else:
-				var raw_dist: float = actor.position.distance_to(best_mate.position)
-				var est_t: float = clampf(raw_dist / 17.0, 0.06, 0.50)
-				var target_pt: Vector3 = best_mate.position + best_mate.vel * (est_t * 0.65)
-				target_pt.x = clampf(target_pt.x, -(FloorballBall.RINK_HALF_X - 0.8), FloorballBall.RINK_HALF_X - 0.8)
-				target_pt.z = clampf(target_pt.z, -(FloorballBall.RINK_HALF_Z - 0.8), FloorballBall.RINK_HALF_Z - 0.8)
-				var lead: Vector3 = target_pt - actor.position
-				lead.y = 0.0
-				pass_dir = lead.normalized() if lead.length() > 0.05 else dir
-				pass_spd = clampf(lead.length() * 0.95 + 10.5, 12.5, 22.0)
-			# Classic keeps control on the passer until someone receives (0x40EEEC skips the
-			# switch; 0x411AE9 selects the receiver).
-			if not GameState.is_classic_mode():
-				if side == 0 and not _is_ai_vs_ai():
-					_set_p1_controlled(best_mate)
-				elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
-					_set_p2_controlled(best_mate)
+			var raw_dist: float = actor.position.distance_to(best_mate.position)
+			var est_t: float = clampf(raw_dist / 17.0, 0.06, 0.50)
+			var target_pt: Vector3 = best_mate.position + best_mate.vel * (est_t * 0.65)
+			target_pt.x = clampf(target_pt.x, -(FloorballBall.RINK_HALF_X - 0.8), FloorballBall.RINK_HALF_X - 0.8)
+			target_pt.z = clampf(target_pt.z, -(FloorballBall.RINK_HALF_Z - 0.8), FloorballBall.RINK_HALF_Z - 0.8)
+			var lead: Vector3 = target_pt - actor.position
+			lead.y = 0.0
+			pass_dir = lead.normalized() if lead.length() > 0.05 else dir
+			pass_spd = clampf(lead.length() * 0.95 + 10.5, 12.5, 22.0)
+			if side == 0 and not _is_ai_vs_ai():
+				_set_p1_controlled(best_mate)
+			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
+				_set_p2_controlled(best_mate)
 		_stats["passes"][side] += 1
 		actor.facing_dir = pass_dir
 		actor.trigger_shot_anim("shotlow")
 		var pass_vy: float = 0.15
-		if GameState.is_classic_mode() and not actor.classic_stats.is_empty():
-			pass_spd = ClassicRules.pass_speed(actor.classic_stats, hold)  # 0x40EC49
-			pass_vy = ClassicRules.pass_vy(actor.classic_stats, pass_spd, false)
 		_ball.release_with_velocity(pass_dir * pass_spd + Vector3(0.0, pass_vy, 0.0), actor, false)
 		BugReporter.log_event("player", "pass", {
 			"from": actor.get_debug_id(),
@@ -1302,6 +1288,39 @@ func _handle_pass_or_switch(side: int, actor: FieldPlayer, aim_vec: Vector3, hol
 				_set_p1_controlled(next_fp)
 			elif GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
 				_set_p2_controlled(next_fp)
+
+
+## Classic pass, 0x40EB15..0x40EF31. Speed from stat1 and hold (0x40EC49). A tap
+## (hold <= 0.15 s) goes straight along the passer's heading; a held pass aims down the
+## lane to the receiver (ClassicRules.pass_receiver, own keeper if none qualifies) and
+## leads him. Control stays on the passer until someone receives (0x40EEEC, 0x411AE9).
+func _classic_release_pass(side: int, actor: FieldPlayer, dir: Vector3, hold: float) -> void:
+	var mates: Array[FieldPlayer] = _home_players if side == 0 else _away_players
+	var heading: float = atan2(dir.z, dir.x)
+	var spd: float = ClassicRules.pass_speed(actor.classic_stats, hold)
+	var receiver: Node3D = null
+	if hold > ClassicRules.PASS_LEAD_HOLD:
+		receiver = ClassicRules.pass_receiver(actor.position, heading, mates, _classic_threat_for(actor), actor)
+		if receiver == null:
+			receiver = _home_keeper if side == 0 else _away_keeper
+		var to_r := Vector3(receiver.position.x - actor.position.x, 0.0, receiver.position.z - actor.position.z)
+		var r_vel: Vector3 = (receiver as FieldPlayer).vel if receiver is FieldPlayer else Vector3.ZERO
+		heading = ClassicRules.pass_lead_heading(atan2(to_r.z, to_r.x), r_vel, to_r.length(), spd)
+	var pass_dir := Vector3(cos(heading), 0.0, sin(heading))
+	_stats["passes"][side] += 1
+	actor.facing_dir = pass_dir
+	actor.trigger_shot_anim("shotlow")
+	_ball.release_with_velocity(pass_dir * spd + Vector3(0.0, ClassicRules.pass_vy(actor.classic_stats, spd, false), 0.0), actor, false)
+	BugReporter.log_event("player", "pass", {
+		"from": actor.get_debug_id(),
+		"to": receiver.get_debug_id() if receiver != null and receiver.has_method("get_debug_id") else "heading",
+		"speed": snappedf(spd, 0.01),
+		"hold": snappedf(hold, 0.01),
+		"is_human": actor.is_human_controlled,
+	})
+	AudioManager.play_sfx("shot1", -3.0)
+	if randf() < 0.35:
+		AudioManager.play_commentator("pass")
 
 
 func _handle_tackle(actor: FieldPlayer, hold: float = -1.0) -> void:
@@ -1689,9 +1708,8 @@ func _classic_side_is_human(side: int) -> bool:
 	return side == 0 or GameState.game_mode == GameState.GameMode.FRIENDLY_2P
 
 
-## Centre faceoff duel (see ClassicRules.cpu_faceoff_reaction). Players 2 are our centres.
-## CLASSIC-APPROX: the original whistles once the dead-ball timer passes 4 s and both
-## centres are within 1 m; our centres start within 1 m, so we whistle after our delay.
+## Centre faceoff duel (see ClassicRules.cpu_faceoff_reaction) between the two selected
+## players, started from _classic_step_dead_ball once both are in place (0x40C1A3).
 func _classic_step_faceoff_duel(delta: float) -> void:
 	if not _duel_whistled:
 		_phase_timer -= delta

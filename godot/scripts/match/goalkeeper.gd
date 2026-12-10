@@ -275,14 +275,15 @@ func _step_classic_holding(delta: float, ball: FloorballBall, teammates: Array, 
 			_classic_outlet(ball, pick, ClassicRules.KEEPER_FORCED_PASS_HOLD)
 
 
+## Keeper throw: tap -> random +-20 deg up the rink; held -> lane to the mate, led as for
+## field players (0x40ED1E, 0x40ED9F).
 func _classic_outlet(ball: FloorballBall, mate: FieldPlayer, hold: float) -> void:
-	var aim: Vector3 = mate.position - position
-	if hold > ClassicRules.PASS_LEAD_HOLD:
-		# CLASSIC-APPROX: lead amount as for field-player passes.
-		aim += mate.vel * minf(0.1 * aim.length(), 1.7) * 0.2
-	aim.y = 0.0
-	var dir: Vector3 = aim.normalized() if aim.length() > 0.05 else Vector3(0.0, 0.0, 1.0 if team_side == 0 else -1.0)
 	var spd: float = ClassicRules.pass_speed(classic_stats, hold)
+	var heading: float = ClassicRules.keeper_tap_heading(team_side)
+	if hold > ClassicRules.PASS_LEAD_HOLD:
+		var to_m := Vector3(mate.position.x - position.x, 0.0, mate.position.z - position.z)
+		heading = ClassicRules.pass_lead_heading(atan2(to_m.z, to_m.x), mate.vel, to_m.length(), spd)
+	var dir := Vector3(cos(heading), 0.0, sin(heading))
 	ball.position.y = 0.5 - ClassicRules.BALL_Y_OFFSET  # keeper release height (0x40EE7E)
 	ball.release_with_velocity(dir * spd + Vector3(0.0, ClassicRules.pass_vy(classic_stats, spd, true), 0.0), self, false)
 	rotation.y = 0.0 if team_side == 0 else PI

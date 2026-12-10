@@ -543,3 +543,44 @@ static func offball_speed_factor(r: float) -> float:
 	if r > 0.3:
 		return r * (2.0 / 3.0)
 	return 0.0
+
+
+# --- Pass direction (0x40EB15..0x40EE65) ----------------------------------------------
+## Receiver: the field mate (index 1..5) whose lane deviates least from the passer's
+## heading, among those with dist * threat[lane] / 40 < 0.025 (0x40EB15..0x40EBDD).
+## Returns null when none qualifies; the original then aims at the own keeper.
+const PASS_RECEIVER_RISK: float = 0.025
+
+static func pass_receiver(carrier_pos: Vector3, heading: float, mates: Array, threat: Array, exclude: Node) -> Node3D:
+	var best: Node3D = null
+	var best_diff: float = INF
+	for m in mates:
+		if m == exclude:
+			continue
+		var lane: float = atan2(m.position.z - carrier_pos.z, m.position.x - carrier_pos.x)
+		var diff: float = absf(wrapf(lane - heading, -PI, PI))
+		if diff >= best_diff:
+			continue
+		var dist: float = Vector2(m.position.x - carrier_pos.x, m.position.z - carrier_pos.z).length()
+		if dist * float(threat[sector_of(carrier_pos, m.position)]) / (2.0 * RINK_HALF_Z) < PASS_RECEIVER_RISK:
+			best = m
+			best_diff = diff
+	return best
+
+
+## Held pass (hold > 0.15 s) aims down the lane to the receiver and leads him (0x40ED1E):
+## heading = lane + wrap(recv_heading - lane) * 0.04 * recv_speed * min(0.1 d, 1.7)
+## / (1 + ball_speed / 19.6).
+static func pass_lead_heading(lane: float, recv_vel: Vector3, dist: float, ball_speed: float) -> float:
+	var v: float = minf(Vector2(recv_vel.x, recv_vel.z).length(), 10.0)
+	if v < 0.001:
+		return lane
+	var delta: float = wrapf(atan2(recv_vel.z, recv_vel.x) - lane, -PI, PI)
+	return lane + delta * 0.04 * v * minf(0.1 * dist, 1.7) / (1.0 + ball_speed / MAX_BALL_SPEED)
+
+
+## Keeper tap throw (hold <= 0.15): random +-20 deg around straight up the rink (0x40ED9F);
+## a keeper never throws backwards (0x40EE08..0x40EE65: re-rolled within 0..80 deg forward).
+static func keeper_tap_heading(team: int) -> float:
+	var fwd: float = PI * 0.5 if team == 0 else -PI * 0.5
+	return fwd + deg_to_rad(randf_range(-20.0, 20.0))
