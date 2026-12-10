@@ -644,6 +644,25 @@ func _classic_human_buttons(event: InputEvent, slot: String, side: int, ctrl: Fi
 	return false
 
 
+## Hold time of each field player's pressed button for the backswing frame (0x415CC7).
+func _update_classic_backswing() -> void:
+	var now: int = Time.get_ticks_msec()
+	for team: Array in [_home_players, _away_players]:
+		for fp: FieldPlayer in team:
+			var h: float = -1.0
+			if fp.cpu_btn >= 0:
+				h = fp.cpu_btn_t
+			elif fp.is_human_controlled:
+				var slot: String = "p%d" % fp.human_slot
+				var charging: bool = _p1_charging if fp.human_slot == 1 else _p2_charging
+				if charging:
+					h = _p1_charge if fp.human_slot == 1 else _p2_charge
+				for key: String in [slot + "_pass", slot + "_tackle"]:
+					if _classic_btn_down.has(key):
+						h = maxf(h, (now - int(_classic_btn_down[key])) / 1000.0)
+			fp.classic_backswing_hold = minf(h, ClassicRules.MAX_HOLD)
+
+
 func _toggle_pause(pause: bool) -> void:
 	if pause:
 		_p1_charging = false
@@ -697,6 +716,8 @@ func _process(delta: float) -> void:
 		elif _ball.owner_player == _away_keeper:
 			bar_p2 = _away_keeper
 	_hud.update_player_bars(bar_p1, _p1_charge, bar_p2, _p2_charge)
+	if GameState.is_classic_mode():
+		_update_classic_backswing()
 
 	var steps: int = turbo_steps_per_frame
 	if steps <= 0:

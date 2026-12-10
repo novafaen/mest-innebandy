@@ -40,6 +40,8 @@ var steal_stun_timer: float = 0.0
 var possession_shield_timer: float = 0.0
 var shot_anim_timer: float = 0.0
 var shot_anim_type: String = "shotmed"
+## Classic backswing: seconds the pass/shot/tackle button has been held (< 0 = not held).
+var classic_backswing_hold: float = -1.0
 var celebrate_timer: float = 0.0
 
 var is_human_controlled: bool = false
@@ -334,6 +336,13 @@ func _update_animation(delta: float) -> void:
 		_lower_mi.mesh = _meshes.get(shot_anim_type + "_lower", _meshes["still_lower"])
 		return
 
+	# 0x415CC7: while the pass, shoot or tackle hold timer runs, only the upper body
+	# switches to the backswing: frame int(1.99*hold) of {shotmed, shothigh} (0x45EE7C).
+	# The legs keep their running animation.
+	var backswing: String = ""
+	if classic_backswing_hold >= 0.0:
+		backswing = "shothigh_upper" if int(classic_backswing_hold * 1.99) >= 1 else "shotmed_upper"
+
 	if speed > 0.65:
 		_anim_phase += delta * (speed * 2.2)
 		var frame: int = (int(floorf(_anim_phase)) % 8) + 1
@@ -342,3 +351,5 @@ func _update_animation(delta: float) -> void:
 	else:
 		_upper_mi.mesh = _meshes.get("still_upper", ArrayMesh.new())
 		_lower_mi.mesh = _meshes.get("still_lower", ArrayMesh.new())
+	if not backswing.is_empty():
+		_upper_mi.mesh = _meshes.get(backswing, _upper_mi.mesh)

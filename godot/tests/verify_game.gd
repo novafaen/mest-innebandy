@@ -181,6 +181,22 @@ func _run_verification(label: String, expect_original_audio: bool) -> void:
 	var bp: Vector3 = match_node._ball.position
 	_assert(bp.z > 16.4 and bp.z < 17.25 and absf(bp.x) < 0.85,
 		"[%s] ball stays in the net after the goal (%s)" % [label, bp])
+	# Backswing (0x415CC7): a held button swaps only the upper body to shotmed/shothigh.
+	var bs: FieldPlayer = match_node._home_players[0]
+	bs.celebrate_timer = 0.0
+	bs.shot_anim_timer = 0.0
+	bs.classic_backswing_hold = 0.3
+	bs._update_animation(0.0)
+	var bs_med: bool = bs._upper_mi.mesh == bs._meshes.get("shotmed_upper")
+	bs.classic_backswing_hold = 0.8
+	bs._update_animation(0.0)
+	var bs_high: bool = bs._upper_mi.mesh == bs._meshes.get("shothigh_upper")
+	var bs_legs: bool = bs._lower_mi.mesh != bs._meshes.get("shothigh_lower")
+	bs.classic_backswing_hold = -1.0
+	bs._update_animation(0.0)
+	var bs_off: bool = bs._upper_mi.mesh != bs._meshes.get("shothigh_upper")
+	_assert(bs_med and bs_high and bs_legs and bs_off,
+		"[%s] backswing frames (med %s, high %s, legs %s, off %s)" % [label, bs_med, bs_high, bs_legs, bs_off])
 	match_node.queue_free()
 	await get_tree().process_frame
 
