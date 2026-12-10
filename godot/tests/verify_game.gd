@@ -343,6 +343,16 @@ func _run_classic_checks() -> void:
 	match_node.queue_free()
 	await get_tree().process_frame
 
+	# Off-ball formation 0 (0x43D2D0 / 0x40FCE8): ball at centre, nobody owning -> t = 0.5.
+	var f_t: float = ClassicRules.formation_t(0.0, 0, -1, false)
+	var f0: Vector3 = ClassicRules.formation_target(0, 1, 0, f_t, 0.0)
+	var f1: Vector3 = ClassicRules.formation_target(0, 1, 1, f_t, 5.0)
+	var f_own: float = ClassicRules.formation_t(0.0, 1, 1, false)
+	_assert(is_equal_approx(f_t, 0.5) and f0.is_equal_approx(Vector3(-5.5, 0.0, -6.0))
+		and f1.is_equal_approx(Vector3(6.2, 0.0, 6.0)) and is_equal_approx(f_own, 0.75)
+		and is_equal_approx(ClassicRules.offball_speed_factor(0.9), 0.6),
+		"[classic] formation spots and off-ball speed (%s, %s, t_own %.2f)" % [f0, f1, f_own])
+
 	# Human pass fires on release with the held time (0x40D9A0); control stays on the passer.
 	GameState.game_mode = GameState.GameMode.FRIENDLY_1P
 	var m1: Node3D = match_scene.instantiate()

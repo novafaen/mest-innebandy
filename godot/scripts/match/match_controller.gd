@@ -10,6 +10,8 @@ var _away_score: int = 0
 var _period: int = 1
 var _sudden_death: bool = false
 var _clock: float = 60.0
+## Classic simulation time in 40 Hz ticks (0x45E068); drives the get-open rhythm.
+var _classic_ticks: float = 0.0
 
 var _ball: FloorballBall
 var _camera: Camera3D
@@ -818,6 +820,7 @@ func _step_all_players(delta: float) -> void:
 	_last_away_chaser = away_chaser
 
 	if is_classic:
+		_classic_ticks += delta * 40.0
 		_classic_build_avoidance()
 
 	for hp in _home_players:
@@ -1072,8 +1075,11 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		fp.set_ai_state("CHASE_BALL", loose_pt)
 		return d_loose.normalized() if d_loose.length() > 0.08 else Vector3.ZERO
 
-	# Support positioning shifted toward ball (with hysteresis to prevent state jitter)
 	fp.ai_tackle_timer = 0.0
+	if is_classic_ai:
+		return _classic_offball_move(fp, side, owner_side)
+
+	# Support positioning shifted toward ball (with hysteresis to prevent state jitter)
 	var ball_shift := Vector3(_ball.position.x * 0.28, 0.0, _ball.position.z * 0.42)
 	var target: Vector3 = fp.home_anchor + ball_shift
 	target.x = clampf(target.x, -8.0, 8.0)
@@ -1086,6 +1092,42 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 		return Vector3.ZERO
 	fp.set_ai_state("SUPPORT_MOVE", target)
 	return to_t.normalized() * 0.85
+
+
+## Classic off-ball run (0x40FCE8..0x41005D): walk to the formation-0 spot interpolated by
+## ball z, shifted by ball x; mates of the carrier whose lane is blocked run 90 deg off it
+## for 1.5 s of every 4 s.
+## CLASSIC-APPROX: the original can hand a player the selected player's slot (0x40FDA5,
+## not decoded), and a human team's chosen formation and tactic shift (0x45FB00) are not
+## implemented.
+func _classic_offball_move(fp: FieldPlayer, side: int, owner_side: int) -> Vector3:
+	var owner_team: int = owner_side
+	if _ball.owner_player == null:
+		owner_team = _ball.last_touch_team
+	var t: float = ClassicRules.formation_t(_ball.position.z, side, owner_team, _duel_active)
+	var target: Vector3 = ClassicRules.formation_target(0, fp.player_idx, side, t, _ball.position.x)
+	var to_t: Vector3 = target - fp.position
+	to_t.y = 0.0
+	var m: float = ClassicRules.offball_speed_factor(to_t.length())
+	if m <= 0.0:
+		fp.set_ai_state("SUPPORT_HOLD", target)
+		return Vector3.ZERO
+	var dir: Vector3 = to_t.normalized()
+	var carrier: FieldPlayer = _ball.owner_player as FieldPlayer
+	if carrier != null and owner_side == side and carrier != fp \
+			and posmod(int(_classic_ticks), ClassicRules.GET_OPEN_PERIOD_TICKS) < ClassicRules.GET_OPEN_ACTIVE_TICKS:
+		var threat: Array = _classic_threat_for(carrier)
+		if threat[ClassicRules.sector_of(carrier.position, fp.position)] > ClassicRules.GET_OPEN_THREAT:
+			var lane: Vector3 = fp.position - carrier.position
+			var a: float = atan2(lane.z, lane.x) + PI * 0.5
+			var c: float = cos(a)
+			if (c < 0.0 and fp.position.x < -ClassicRules.GET_OPEN_EDGE_X) or (c >= 0.0 and fp.position.x > ClassicRules.GET_OPEN_EDGE_X):
+				a += PI
+			dir = Vector3(cos(a), 0.0, sin(a))
+			fp.set_ai_state("GET_OPEN", fp.position + dir * 2.0)
+			return dir * m
+	fp.set_ai_state("SUPPORT_MOVE", target)
+	return dir * m
 
 
 func _check_loose_ball_pickup() -> void:

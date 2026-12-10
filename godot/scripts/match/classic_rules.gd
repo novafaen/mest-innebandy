@@ -472,3 +472,63 @@ static func cpu_keeper_pass_hold(dist_to_mate: float) -> float:
 ## Tackle hold = 0.25 + U*1.3*(1 - carrier_dist_to_goal/40), max 0.99 (0x40FBA5).
 static func cpu_tackle_hold(carrier_dist_to_goal: float) -> float:
 	return minf(0.99, 0.25 + randf() * 1.3 * (1.0 - carrier_dist_to_goal / 40.0))
+
+
+# --- Off-ball positioning (0x40FCE8..0x41005D) ---------------------------------------
+## Formation table copied from .data 0x43D2D0 at match start (0x40C66A). Four formations,
+## five field slots (player index 1..5), each [x_back, z_back, x_fwd, z_fwd] in half-rink
+## units. CPU teams always use formation 0; a human picks one in the menu (0x409270).
+const FORMATIONS: Array = [
+	[[-0.45, -0.8, -0.65, 0.2], [0.45, -0.8, 0.65, 0.2], [0.0, -0.7, 0.0, 0.4],
+	 [-0.35, -0.55, -0.7, 0.6], [0.35, -0.55, 0.7, 0.6]],
+	[[0.0, -0.7, 0.0, 0.2], [-0.5, -0.65, -0.85, 0.4], [0.0, -0.65, 0.0, 0.4],
+	 [0.5, -0.65, 0.85, 0.4], [0.0, -0.55, 0.0, 0.6]],
+	[[-0.35, -0.8, -0.55, 0.2], [0.35, -0.8, 0.55, 0.2], [-0.4, -0.7, -0.8, 0.4],
+	 [0.4, -0.7, 0.8, 0.4], [0.0, -0.55, 0.0, 0.6]],
+	[[0.0, -0.7, 0.0, 0.2], [-0.5, -0.65, -0.65, 0.4], [0.5, -0.65, 0.65, 0.4],
+	 [-0.35, -0.55, -0.75, 0.6], [0.35, -0.55, 0.75, 0.6]],
+]
+## Get-open: when the own team has the ball, during the first 60 of every 160 ticks
+## (1.5 s of every 4 s) a mate whose lane from the carrier is blocked (threat > 0.1) runs
+## 90 deg off that lane, turning back from |x| > 0.4 * rink_width (0x40FEDD..0x40FFD2).
+const GET_OPEN_PERIOD_TICKS: int = 160
+const GET_OPEN_ACTIVE_TICKS: int = 60
+const GET_OPEN_THREAT: float = 0.1
+const GET_OPEN_EDGE_X: float = 8.0
+
+
+## Interpolation factor between the back and forward spot, from the team's point of view
+## (0 = back, 1 = forward). owner_team: team owning the ball, or the last owner when loose,
+## -1 for neither. centre_faceoff pulls both teams back 0.15 (0x40FD3E).
+static func formation_t(ball_z: float, team: int, owner_team: int, centre_faceoff: bool) -> float:
+	var t: float = 0.5 + 1.2 * ball_z / (2.0 * RINK_HALF_Z)
+	if owner_team == 0:
+		t += 0.25
+	elif owner_team == 1:
+		t -= 0.25
+	if centre_faceoff:
+		t += 0.3 * (float(team) - 0.5)
+	t = clampf(t, 0.0, 1.0)
+	return 1.0 - t if team == 1 else t
+
+
+## World target for field slot 1..5. Team 1 is mirrored through the centre; both teams
+## then shift 0.14 * ball_x toward the ball side (0x40FE5F).
+static func formation_target(formation: int, slot: int, team: int, t: float, ball_x: float) -> Vector3:
+	var row: Array = FORMATIONS[formation][clampi(slot - 1, 0, 4)]
+	var x: float = lerpf(row[0], row[2], t) * RINK_HALF_X
+	var z: float = lerpf(row[1], row[3], t) * RINK_HALF_Z
+	if team == 1:
+		x = -x
+		z = -z
+	return Vector3(x + 0.14 * ball_x, 0.0, z)
+
+
+## Wanted-speed fraction toward the formation target (0x40FFF4): full beyond 1.5 m,
+## 2/3 * r beyond 0.3 m, else stand still.
+static func offball_speed_factor(r: float) -> float:
+	if r > 1.5:
+		return 1.0
+	if r > 0.3:
+		return r * (2.0 / 3.0)
+	return 0.0

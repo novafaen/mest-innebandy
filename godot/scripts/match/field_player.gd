@@ -224,7 +224,8 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 	var target_vel: Vector3 = Vector3.ZERO
 	if move_input.length() > 0.08:
 		var dir: Vector3 = Vector3(move_input.x, 0.0, move_input.z).normalized()
-		target_vel = dir * base_speed * clampf(move_input.length(), 0.25, 1.0)
+		var min_frac: float = 0.0 if GameState.is_classic_mode() else 0.25
+		target_vel = dir * base_speed * clampf(move_input.length(), min_frac, 1.0)
 		facing_dir = facing_dir.lerp(dir, clampf(delta * 16.0, 0.0, 1.0)).normalized()
 
 	if GameState.is_classic_mode() and not classic_stats.is_empty():
