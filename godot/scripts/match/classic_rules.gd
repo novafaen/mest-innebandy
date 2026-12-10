@@ -43,6 +43,16 @@ static func effective_stats(base: Array, is_cpu: bool, opponent_is_cpu: bool, di
 
 
 ## Run speed in m/s. 0x40F524 / 0x40F553: vel = stat5 * 8 with the ball, else stat5 * 10.
+## Analog stick to wanted-speed fraction (0x40DBB7): below 20 % stand still, above 70 %
+## full speed, proportional in between. Digital input is always full speed.
+static func stick_speed_fraction(stick: float) -> float:
+	if stick < 0.2:
+		return 0.0
+	if stick > 0.7:
+		return 1.0
+	return stick
+
+
 static func run_speed(stats: Array, has_ball: bool) -> float:
 	return float(stats[5]) * (8.0 if has_ball else 10.0)
 
@@ -332,9 +342,10 @@ const PASS_LEAD_HOLD: float = 0.15
 const TACKLE_REACH: float = 1.5           # 0x40E5B0
 
 ## Whether the tackle "connects" at all: rand * stat2 * hold > T.
-## T = 0.2, times 0.25 for a human-controlled team (0x40E524..0x40E561).
-static func tackle_connects(stats: Array, hold: float, actor_is_cpu: bool) -> bool:
-	var t: float = 0.2 if actor_is_cpu else 0.05
+## T = 0.2, times 0.25 for a human-controlled team (0x40E524..0x40E561), and 0 while the
+## carrier's team is holding its pass or shoot button (0x40E4FF..0x40E522).
+static func tackle_connects(stats: Array, hold: float, actor_is_cpu: bool, carrier_holding: bool = false) -> bool:
+	var t: float = 0.0 if carrier_holding else (0.2 if actor_is_cpu else 0.05)
 	return randf() * float(stats[2]) * hold > t
 
 

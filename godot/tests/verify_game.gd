@@ -375,6 +375,20 @@ func _run_classic_checks() -> void:
 	match_node.queue_free()
 	await get_tree().process_frame
 
+	# Tackle threshold drops to 0 while the carrier's team holds pass/shoot (0x40E4FF); stick
+	# dead zone 20 %, full speed above 70 % (0x40DBB7).
+	var t_stats: Array = [0.5, 0.5, 0.6, 0.5, 0.5, 0.5]
+	var conn_hold: int = 0
+	var conn_free: int = 0
+	for _i in range(200):
+		if ClassicRules.tackle_connects(t_stats, 0.1, true, true):
+			conn_hold += 1
+		if ClassicRules.tackle_connects(t_stats, 0.1, true, false):
+			conn_free += 1
+	_assert(conn_hold >= 198 and conn_free == 0 and ClassicRules.stick_speed_fraction(0.15) == 0.0
+		and ClassicRules.stick_speed_fraction(0.5) == 0.5 and ClassicRules.stick_speed_fraction(0.75) == 1.0,
+		"[classic] tackle vs holding carrier (%d/200 vs %d/200) and stick dead zone" % [conn_hold, conn_free])
+
 	# Pass receiver (0x40EB15): least heading deviation among safe lanes; a blocked lane is
 	# skipped; held pass leads a running receiver (0x40ED1E).
 	var pr_a := Node3D.new()

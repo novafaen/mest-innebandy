@@ -1521,11 +1521,7 @@ func _classic_release_shot(shooter: FieldPlayer, hold: float) -> void:
 
 ## Tackle, 0x40E4E6..0x40EAD4.
 func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
-	if actor.tackle_cooldown > 0.0:
-		return
-	# CLASSIC-APPROX: our animation lock; the original has no explicit cooldown beyond the
-	# button hold itself.
-	actor.tackle_cooldown = 0.35
+	# No cooldown: the original fires on every button-2 release (0x40E4E6).
 	actor.trigger_shot_anim("shotlow")
 	AudioManager.play_sfx("slash", -4.0)
 	var outcome: String = "miss"
@@ -1533,7 +1529,7 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 	if carrier != null and carrier.team_side != actor.team_side \
 			and Vector2(carrier.position.x - actor.position.x, carrier.position.z - actor.position.z).length() < ClassicRules.TACKLE_REACH:
 		var actor_cpu: bool = not actor.is_human_controlled
-		if ClassicRules.tackle_connects(actor.classic_stats, hold, actor_cpu):
+		if ClassicRules.tackle_connects(actor.classic_stats, hold, actor_cpu, _classic_side_holding(carrier.team_side)):
 			if ClassicRules.tackle_steals(actor.classic_stats, actor_cpu, not carrier.is_human_controlled):
 				outcome = "steal"
 				carrier.steal_stun_timer = 0.65
@@ -1700,6 +1696,19 @@ func _classic_dead_ball_move(fp: FieldPlayer, side: int) -> Vector3:
 		fp.set_ai_state("RESTART_WALK", target)
 		return to_t.normalized() * m
 	return _classic_offball_move(fp, side, -1)
+
+
+## Whether a team is holding its pass or shoot button (the original keeps these timers
+## per team, 0x451798 + 24 * team).
+func _classic_side_holding(side: int) -> bool:
+	if _classic_side_is_human(side):
+		var slot: String = "p1" if side == 0 else "p2"
+		var charging: bool = _p1_charging if side == 0 else _p2_charging
+		return charging or _classic_btn_down.has(slot + "_pass")
+	for fp in (_home_players if side == 0 else _away_players):
+		if fp.cpu_btn == 0 or fp.cpu_btn == 1:
+			return true
+	return false
 
 
 func _classic_side_is_human(side: int) -> bool:

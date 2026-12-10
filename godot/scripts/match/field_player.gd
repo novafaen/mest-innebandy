@@ -180,7 +180,7 @@ func trigger_celebrate(dur: float = 2.6) -> void:
 
 
 func register_direction_tap(dir_2d: Vector2) -> void:
-	if dir_2d.length_squared() < 0.25:
+	if dir_2d.length_squared() < 0.25 or GameState.is_classic_mode():
 		return
 	var norm_d: Vector2 = dir_2d.normalized()
 	var now: float = Time.get_ticks_msec() / 1000.0
@@ -211,11 +211,9 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 
 	var base_speed: float
 	if GameState.is_classic_mode() and not classic_stats.is_empty():
-		# Floorball.exe 0x40F524: stat5 * 10 m/s, stat5 * 8 with the ball.
+		# Floorball.exe 0x40F524 / 0x40DFFE: stat5 * 10 m/s, stat5 * 8 with the ball. The
+		# original has no sprint (no other factor on the human wanted speed, 0x40DB7E..0x40E055).
 		base_speed = ClassicRules.run_speed(classic_stats, has_ball)
-		# CLASSIC-APPROX: double-tap sprint is ours; the original dash is not decoded yet.
-		if sprint_timer > 0.0:
-			base_speed *= 1.24
 	else:
 		base_speed = (5.4 + skill * 1.45) * speed_mult
 		if has_ball:
@@ -227,7 +225,10 @@ func step_movement(delta: float, move_input: Vector3, has_ball: bool, speed_mult
 	if move_input.length() > 0.08:
 		var dir: Vector3 = Vector3(move_input.x, 0.0, move_input.z).normalized()
 		var min_frac: float = 0.0 if GameState.is_classic_mode() else 0.25
-		target_vel = dir * base_speed * clampf(move_input.length(), min_frac, 1.0)
+		var frac: float = clampf(move_input.length(), min_frac, 1.0)
+		if GameState.is_classic_mode() and is_human_controlled:
+			frac = ClassicRules.stick_speed_fraction(move_input.length())
+		target_vel = dir * base_speed * frac
 		if GameState.is_classic_mode() and classic_speed_cap >= 0.0 and target_vel.length() > classic_speed_cap:
 			target_vel = target_vel.normalized() * classic_speed_cap
 		facing_dir = facing_dir.lerp(dir, clampf(delta * 16.0, 0.0, 1.0)).normalized()
