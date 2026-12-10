@@ -283,6 +283,20 @@ func _run_classic_checks() -> void:
 	ball.goal_locked = false
 	_assert(goals == [0], "[classic] goal between posts at x=0.70, miss at x=0.78 (got %s)" % str(goals))
 
+	# Reception flag 0x451908: a player in reach rolls every other simulation call.
+	var roller := Node.new()
+	ball.mark_reception_rolled(roller)
+	var blocked_now: bool = not ball.can_roll_reception(roller)
+	ball.step_physics(1.0 / 60.0)
+	var blocked_next: bool = not ball.can_roll_reception(roller)
+	ball.step_physics(1.0 / 60.0)
+	var free_after: bool = ball.can_roll_reception(roller)
+	ball.mark_reception_rolled(roller)
+	ball.clear_reception(roller)
+	_assert(blocked_now and blocked_next and free_after and ball.can_roll_reception(roller),
+		"[classic] reception re-roll every other call, cleared out of reach")
+	roller.free()
+
 	# Short live AI-vs-AI match: ball speed must never exceed the 19.6 m/s cap.
 	match_node._setup_faceoff(false)
 	match_node._phase_timer = 0.05

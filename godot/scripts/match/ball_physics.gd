@@ -25,6 +25,8 @@ var is_shot_in_flight: bool = false
 var goal_locked: bool = false
 ## Seconds since the ball was last released (0 = not in flight). Original 0x462FC0.
 var flight_time: float = 0.0
+## Always-running clock for the reception re-roll rhythm (flight_time stops at rest).
+var _roll_clock: float = 0.0
 ## Last release type: ClassicRules.ACTION_SHOT / _PASS / _POKE. Original 0x45E2B4.
 var last_action: int = 0
 ## Players that already rolled for reception during the current flight (Classic).
@@ -59,20 +61,23 @@ func reset_center() -> void:
 	_sync_shadow()
 
 
-## Classic reception rolls: each player rolls at most once per REROLL_DELAY of flight.
-## CLASSIC-APPROX: the original re-arms through a per-player timer (0x451908) whose reset
-## point is not decoded yet.
-const REROLL_DELAY: float = 0.25
-
-
+## Classic reception rolls (per-player flag 0x451908): a player in reach rolls, the flag is
+## set (0x411530); on the next simulation call the set flag is cleared instead of rolling
+## (0x4114D8 -> 0x411C59); leaving reach or the angle also clears it. So a player in reach
+## rolls every other call: 2 / ClassicRules.vertical_calls_per_second() seconds.
 func can_roll_reception(node: Node) -> bool:
 	if not reception_rolled.has(node):
 		return true
-	return flight_time - float(reception_rolled[node]) >= REROLL_DELAY
+	var interval: float = 2.0 / ClassicRules.vertical_calls_per_second()
+	return _roll_clock - float(reception_rolled[node]) >= interval - 0.001
+
+
+func clear_reception(node: Node) -> void:
+	reception_rolled.erase(node)
 
 
 func mark_reception_rolled(node: Node) -> void:
-	reception_rolled[node] = flight_time
+	reception_rolled[node] = _roll_clock
 
 
 func release_with_velocity(v: Vector3, shooter: Node, is_shot: bool, action: int = -1) -> void:
@@ -89,6 +94,7 @@ func release_with_velocity(v: Vector3, shooter: Node, is_shot: bool, action: int
 
 
 func step_physics(delta: float) -> void:
+	_roll_clock += delta
 	if pickup_cooldown > 0.0:
 		pickup_cooldown = maxf(0.0, pickup_cooldown - delta)
 

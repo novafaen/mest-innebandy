@@ -317,9 +317,11 @@ func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy
 	var to_ball := Vector2(ball.position.x - position.x, ball.position.z - position.z)
 	var dist: float = to_ball.length()
 	if dist >= ClassicRules.reception_reach(ball.position.y, false):
+		ball.clear_reception(self)
 		return
 	var fwd := Vector2(0.0, 1.0 if team_side == 0 else -1.0)
 	if dist > 0.001 and absf(fwd.angle_to(to_ball)) >= ClassicRules.reception_half_angle(true):
+		ball.clear_reception(self)
 		return
 	ball.mark_reception_rolled(self)
 	var spd: float = Vector2(ball.vel.x, ball.vel.z).length()

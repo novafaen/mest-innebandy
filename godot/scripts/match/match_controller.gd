@@ -1784,9 +1784,12 @@ func _classic_check_reception() -> void:
 		var to_ball := Vector2(_ball.position.x - fp.position.x, _ball.position.z - fp.position.z)
 		var d: float = to_ball.length()
 		if d >= ClassicRules.reception_reach(_ball.position.y, false):
+			_ball.clear_reception(fp)
 			continue
+		# During a dead ball the angle is not required (0x411515).
 		var face := Vector2(fp.facing_dir.x, fp.facing_dir.z)
-		if d > 0.001 and absf(face.angle_to(to_ball)) >= ClassicRules.reception_half_angle(false):
+		if not _dead_ball and d > 0.001 and absf(face.angle_to(to_ball)) >= ClassicRules.reception_half_angle(false):
+			_ball.clear_reception(fp)
 			continue
 		candidates.append([d, fp])
 	candidates.sort_custom(func(a, b): return a[0] < b[0])
