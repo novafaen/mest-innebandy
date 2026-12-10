@@ -20,6 +20,10 @@ var cpu_btn_target: Node = null
 var classic_avoid: Array = []
 ## Classic wanted-speed cap in m/s (restart clearance, 0x410A67); < 0 = none.
 var classic_speed_cap: float = -1.0
+## Reaction snapshots of the angle player -> ball (0x451840 via buffer 0x44C680); see
+## ClassicRules.KEEPER_SNAPSHOT_PERIOD. Angle in the original's convention (cos, sin) in x/z.
+var snap_latest: float = 0.0
+var snap_prev: float = 0.0
 var home_anchor: Vector3 = Vector3.ZERO  # formation base position when defending
 
 var vel: Vector3 = Vector3.ZERO
@@ -161,6 +165,16 @@ func set_controlled(controlled: bool, p_human_slot: int = 1) -> void:
 		_marker_mi.visible = controlled
 	if _label_3d != null:
 		_label_3d.modulate = Color(1.0, 0.92, 0.2) if controlled else (Color(0.95, 0.72, 0.72) if team_side == 0 else Color(0.72, 0.85, 1.0))
+
+
+func take_snapshot(ball_pos: Vector3) -> void:
+	snap_prev = snap_latest
+	snap_latest = atan2(ball_pos.z - position.z, ball_pos.x - position.x)
+
+
+## The delayed angle to the ball this player reacts to (0x40F002 index by stat3).
+func snapshot_angle() -> float:
+	return snap_latest if ClassicRules.keeper_uses_latest_snapshot(classic_stats) else snap_prev
 
 
 func get_stick_ball_pos() -> Vector3:

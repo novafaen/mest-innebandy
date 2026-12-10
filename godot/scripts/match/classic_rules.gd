@@ -172,8 +172,10 @@ static func faceoff_spot(out_pos: Vector3) -> Vector3:
 
 ## Centre faceoff duel (match_phase 3), 0x40C1A3 + 0x410397..0x410589: when both centres
 ## are within 1 m of the ball the referee whistles; the first team to press pass wins
-## (a press in the same tick as the opponent does not count). The CPU presses after
+## (a press in the same tick as the opponent does not count, and a used press locks the
+## team out until 1 s has passed with the button released). The CPU presses after
 ## (1.3 - stat3) * (0.5 + 0.8U) seconds (0x40F4BF..0x40F689).
+const CPU_FACEOFF_PRESS_HOLD: float = 0.2  # 0x40F665: target hold 0.2 s
 static func cpu_faceoff_reaction(stats: Array) -> float:
 	return (1.3 - float(stats[3])) * (0.5 + 0.8 * randf())
 
@@ -211,12 +213,31 @@ const PLAYER_BOUND_Z: float = RINK_HALF_Z - 0.5
 const KEEPER_BOUND_X: float = POST_X - 0.1
 
 
-## Keeper lateral speed, 0x40F20A..0x40F262 + 0x40F553: wanted speed = stat5 * 10 * m with
-## m = 0.18 if |dx| > 0.09, 2|dx| if |dx| > 0.05, else 0 (dx = target - keeper x).
+## Keeper speed factor m, 0x40F20A / 0x40F04C: 0.18 if |d| > 0.09, 2|d| if |d| > 0.05, else 0.
+static func keeper_speed_m(d: float) -> float:
+	var ad: float = absf(d)
+	return 0.18 if ad > 0.09 else (2.0 * ad if ad > 0.05 else 0.0)
+
+
+## Keeper lateral speed, 0x40F20A..0x40F262 + 0x40F553: wanted speed = stat5 * 10 * m along
+## the wanted heading 0 or pi (dx = target - keeper x).
 static func keeper_wanted_vx(stats: Array, dx: float) -> float:
-	var ad: float = absf(dx)
-	var m: float = 0.18 if ad > 0.09 else (2.0 * ad if ad > 0.05 else 0.0)
-	return signf(dx) * float(stats[5]) * 10.0 * m
+	return signf(dx) * float(stats[5]) * 10.0 * keeper_speed_m(dx)
+
+
+## Keeper reaction: the target comes from a snapshot buffer of 5 frames (0x44C680, stride
+## 0x1008) taken when int(sim_time) % 4 == 0 (0x40B2B1), i.e. every 4 ticks = 0.1 s at the
+## nominal 0.025 s tick. The shift loop at 0x40B2CF copies upwards in place, so frames 1..4
+## all hold the previous snapshot. Frame index int(4.99 - 4.98*stat3) (0x40F002): 0 = the
+## latest snapshot, anything else = the one before it.
+const KEEPER_SNAPSHOT_PERIOD: float = 4.0 * TICK
+static func keeper_uses_latest_snapshot(stats: Array) -> bool:
+	return int(4.99 - 4.98 * float(stats[3])) == 0
+
+
+## Keeper lateral target, 0x40F1D4: |goal post x| * cos(snapshot angle keeper -> ball).
+static func keeper_target_from_angle(angle: float) -> float:
+	return POST_X * cos(angle)
 
 
 ## Steering avoidance, 0x4107AE..0x410B32. For each obstacle, if the movement heading is
@@ -320,7 +341,9 @@ static func dribble_sector(threat: Array, goal_sector: int, behind_goal_line: bo
 
 ## CPU keeper with the ball, 0x40F03C..0x40F1B4 / 0x41125C: throws to the nearest teammate
 ## whose sector threat is below 0.06 (hold cpu_keeper_pass_hold), and is forced to pass
-## (hold 0.5) after 5 s of possession.
+## (hold 0.5) after 5 s of possession. While holding the ball the wanted speed is
+## stat5 * 8 * m(|x|) along the wanted heading (0x40F51C).
+const KEEPER_HOLD_SPEED_FACTOR: float = 8.0
 const KEEPER_OPEN_THREAT: float = 0.06
 const KEEPER_MAX_HOLD_T: float = 5.0
 const KEEPER_FORCED_PASS_HOLD: float = 0.5
@@ -376,21 +399,27 @@ const PASS_LEAD_HOLD: float = 0.15
 
 ## --- Tackle (button 2), 0x40E4E6..0x40EAD4 ---
 
+## The selected player's distance to the *ball* (0x451838, set at 0x410EA6) must be < 1.5.
 const TACKLE_REACH: float = 1.5           # 0x40E5B0
 
 ## Whether the tackle "connects" at all: rand * stat2 * hold > T.
-## T = 0.2, times 0.25 for a human-controlled team (0x40E524..0x40E561), and 0 while the
-## carrier's team is holding its pass or shoot button (0x40E4FF..0x40E522).
+## T = 0.2, times 0.25 for a human team (0x44BECC[team] == 0, 0x40E546..0x40E561), and 0
+## while the carrier's team is holding its pass or shoot button (0x40E4FF..0x40E522).
+## actor_is_cpu means the actor's *team* is CPU-controlled.
 static func tackle_connects(stats: Array, hold: float, actor_is_cpu: bool, carrier_holding: bool = false) -> bool:
 	var t: float = 0.0 if carrier_holding else (0.2 if actor_is_cpu else 0.05)
 	return randf() * float(stats[2]) * hold > t
 
 
-## Whether a connecting tackle wins the ball. CPU vs human branch 0x40E625: rand*1.5 < stat2.
-## Other branch 0x40E66F: rand < stat2.
+## Whether a connecting tackle wins the ball (team types from 0x44BECC):
+## human vs human carrier: rand*1.5 < stat2 (0x40E625); vs a CPU carrier: rand < stat2
+## (0x40E66F); a CPU team tackling a human carrier never wins it outright - it always pokes
+## (0x40E651 -> 0x40E72F).
 static func tackle_steals(stats: Array, actor_is_cpu: bool, victim_is_cpu: bool) -> bool:
-	if actor_is_cpu and not victim_is_cpu:
+	if not actor_is_cpu and not victim_is_cpu:
 		return randf() * 1.5 < float(stats[2])
+	if not victim_is_cpu:
+		return false
 	return randf() < float(stats[2])
 
 
@@ -492,14 +521,8 @@ const ACTION_POKE: int = 2   # = 2 after a poke/deflection (0x40E775, 0x411941)
 
 ## --- Goalkeeper positioning ---
 
-## Lateral target: |post_x| * cos(angle from goal to ball) (0x40F1D4..0x40F1F5), and the
-## keeper is clamped to |x| <= |post_x| - 0.1 (0x410729). Original post_x = 0.74.
-static func keeper_target_x(ball_pos: Vector3, goal_z: float, post_x: float) -> float:
-	var to_ball := Vector2(ball_pos.x, ball_pos.z - goal_z)
-	if to_ball.length() < 0.001:
-		return 0.0
-	var cos_a: float = to_ball.x / to_ball.length()
-	return clampf(post_x * cos_a, -(post_x - 0.1), post_x - 0.1)
+## Lateral target: see keeper_target_from_angle (0x40F1D4); the keeper's position is
+## clamped to |x| <= |post_x| - 0.1 = KEEPER_BOUND_X (0x410729), the target is not.
 
 
 ## --- CPU decision hold times (0x40F50C..0x40FC22) ---

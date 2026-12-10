@@ -74,6 +74,8 @@ const FORM_HOME: Array[Vector3] = [
 ## CLASSIC-APPROX: the bar itself is ours; the original shows the hold as the selected
 ## player's backswing frame (0x415CC7: frame = base - int(hold * 1.99)).
 const CLASSIC_FULL_HOLD: float = ClassicRules.MAX_HOLD
+## Reaction snapshot clock (buffer 0x44C680, ClassicRules.KEEPER_SNAPSHOT_PERIOD).
+var _snap_clock: float = 0.0
 ## One-timer state per team (see ClassicRules.ONE_TIMER_*): armed flag 0x45F820, timer 0x45E2C0.
 var _one_timer_armed: Array = [false, false]
 var _one_timer_t: Array = [0.0, 0.0]
@@ -88,7 +90,11 @@ var _duel_active: bool = false
 var _duel_whistled: bool = false
 var _duel_t: float = 0.0
 var _duel_cpu_at: Array[float] = [-1.0, -1.0]
-var _duel_pressed: Array[bool] = [false, false]
+var _duel_pressed: Array[bool] = [false, false]  # pressed this tick (edge)
+## Faceoff press register per team 0x45E270: 0 = free, set on a press, counts up and frees
+## only after > 1 s with the button released (0x4103E3).
+var _duel_reg: Array[float] = [0.0, 0.0]
+var _duel_cpu_hold: Array[float] = [0.0, 0.0]
 ## Classic dead ball (0x45E28C): restarts are walked, not teleported. Timer 0x45F840 counts
 ## up; the ball is placed at 1.4 s (0x40BF65); a centre faceoff (0x45F870 == 3, restart team
 ## -1) starts once the timer is >= 4 s and both selected players are within 1 m of the ball
@@ -423,6 +429,8 @@ func _setup_faceoff(play_intro_comm: bool = false, spot: Vector3 = Vector3.ZERO)
 	_duel_whistled = false
 	_duel_pressed = [false, false]
 	_duel_cpu_at = [-1.0, -1.0]
+	_duel_reg = [0.0, 0.0]
+	_duel_cpu_hold = [0.0, 0.0]
 	_p1_keeper_ctrl = false
 	_p2_keeper_ctrl = false
 	_cpu_shoot_delay = [0.0, 0.0]
@@ -826,6 +834,14 @@ func _step_playing_tick(delta: float) -> void:
 			_one_timer_t[s] += delta
 			if _one_timer_t[s] > ClassicRules.ONE_TIMER_WINDOW:
 				_one_timer_t[s] = 0.0
+	# 0x40B2B1: snapshot everyone's angle to the ball every 4 ticks (always, dead ball too).
+	_snap_clock += delta
+	if _snap_clock >= ClassicRules.KEEPER_SNAPSHOT_PERIOD:
+		_snap_clock -= ClassicRules.KEEPER_SNAPSHOT_PERIOD
+		for p in _home_players + _away_players:
+			p.take_snapshot(_ball.position)
+		_home_keeper.take_snapshot(_ball.position)
+		_away_keeper.take_snapshot(_ball.position)
 	if _dead_ball:
 		_classic_step_dead_ball(delta)
 		if _phase != MatchPhase.PLAYING:
@@ -1131,6 +1147,24 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 	if _ball.owner_player != null and _ball.owner_player.has_method("get_team_side"):
 		owner_side = _ball.owner_player.get_team_side()
 
+	if is_chaser and owner_side != side and is_classic_ai:
+		# 0x40FB1F: the CPU's selected player heads along his delayed snapshot of the angle to
+		# the ball (whoever has it, the opposing keeper included); goals are left to the
+		# avoidance pass. 0x40FB5B: an opposing field player has it and the ball is < 1.5 m
+		# away -> hold button 2.
+		var a: float = fp.snapshot_angle()
+		var c_dir := Vector3(cos(a), 0.0, sin(a))
+		var c_carrier: FieldPlayer = _ball.owner_player as FieldPlayer
+		if c_carrier != null and fp.cpu_btn < 0 \
+				and Vector2(_ball.position.x - fp.position.x, _ball.position.z - fp.position.z).length() < ClassicRules.TACKLE_REACH:
+			# 0x40FBD6 reads the carrier's field 0x451828: his distance to the goal at
+			# z = +16.5 (goal table 0x43D2A8, 32-byte stride) whatever his team, so the
+			# away CPU tackles hardest near its own goal, the home CPU near the far one.
+			var hold_goal := Vector3(0.0, 0.0, 16.5)
+			_classic_start_cpu_button(fp, 2, ClassicRules.cpu_tackle_hold(c_carrier.position.distance_to(hold_goal)), c_carrier)
+		fp.set_ai_state("CHASE_BALL", fp.position + c_dir * 2.0)
+		return c_dir
+
 	if is_chaser and owner_side != side:
 		if _ball.owner_player is Goalkeeper:
 			fp.ai_tackle_timer = 0.0
@@ -1149,18 +1183,8 @@ func _compute_ai_move(fp: FieldPlayer, side: int, is_chaser: bool, delta: float)
 			var chase_pt: Vector3 = _steer_around_goals(fp.position, carrier.position.lerp(_ball.position, 0.35))
 			var d: Vector3 = chase_pt - fp.position
 			d.y = 0.0
-			var reach: float = ClassicRules.TACKLE_REACH if is_classic_ai else 1.20
+			var reach: float = 1.20
 			var carrier_dist: float = Vector2(carrier.position.x - fp.position.x, carrier.position.z - fp.position.z).length()
-			if is_classic_ai:
-				# 0x40FB5B: within 1.5 m of the carrier and tackle button idle -> hold button 2.
-				if fp.cpu_btn < 0 and fp.steal_stun_timer <= 0.0 and carrier_dist < reach:
-					# 0x40FBD6 reads the carrier's field 0x451828: his distance to the goal at
-					# z = +16.5 (goal table 0x43D2A8, 32-byte stride) whatever his team, so the
-					# away CPU tackles hardest near its own goal, the home CPU near the far one.
-					var hold_goal := Vector3(0.0, 0.0, 16.5)
-					_classic_start_cpu_button(fp, 2, ClassicRules.cpu_tackle_hold(carrier.position.distance_to(hold_goal)), carrier)
-				fp.set_ai_state("CHASE_BALL", chase_pt)
-				return d.normalized() if d.length() > 0.12 else Vector3.ZERO
 			if fp.steal_stun_timer <= 0.0 and carrier.possession_shield_timer <= 0.0 and carrier_dist < reach - 0.05 and fp.tackle_cooldown <= 0.0:
 				fp.ai_tackle_timer += delta
 				var tackle_delay: float = 0.55 if team_diff == GameState.Difficulty.KID_EASY else (0.25 if team_diff == GameState.Difficulty.NORMAL else 0.10)
@@ -1637,12 +1661,11 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 	var outcome: String = "miss"
 	var carrier: FieldPlayer = _ball.owner_player as FieldPlayer
 	if carrier != null and carrier.team_side != actor.team_side \
-			and Vector2(carrier.position.x - actor.position.x, carrier.position.z - actor.position.z).length() < ClassicRules.TACKLE_REACH:
-		var actor_cpu: bool = not actor.is_human_controlled
+			and Vector2(_ball.position.x - actor.position.x, _ball.position.z - actor.position.z).length() < ClassicRules.TACKLE_REACH:
+		var actor_cpu: bool = not _classic_side_is_human(actor.team_side)
 		if ClassicRules.tackle_connects(actor.classic_stats, hold, actor_cpu, _classic_side_holding(carrier.team_side)):
-			if ClassicRules.tackle_steals(actor.classic_stats, actor_cpu, not carrier.is_human_controlled):
+			if ClassicRules.tackle_steals(actor.classic_stats, actor_cpu, not _classic_side_is_human(carrier.team_side)):
 				outcome = "steal"
-				carrier.steal_stun_timer = 0.65
 				_ball.owner_player = actor
 				_ball.last_touch_player = actor
 				_ball.last_touch_team = actor.team_side
@@ -1655,6 +1678,7 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 			else:
 				# Failed steal: ball poked loose (0x40E72F).
 				outcome = "poke"
+				var foul_spot: Vector3 = _ball.position  # saved at 0x40E8DE before the ball moves
 				var heading: float = atan2(actor.facing_dir.x, actor.facing_dir.z) + ClassicRules.poke_heading_offset()
 				var spd: float = ClassicRules.poke_speed(hold)
 				_ball.release_with_velocity(Vector3(sin(heading) * spd, minf(ClassicRules.MAX_BALL_VY, spd * 0.7), cos(heading) * spd), actor, false, ClassicRules.ACTION_POKE)
@@ -1664,7 +1688,7 @@ func _classic_tackle(actor: FieldPlayer, hold: float) -> void:
 					# (0x40E91D: 1 - last touch, which is the tackler after the poke).
 					outcome = "foul"
 					AudioManager.play_sfx("whist", -2.0)
-					_classic_begin_dead_ball(ClassicRules.faceoff_spot(carrier.position), carrier.team_side)
+					_classic_begin_dead_ball(ClassicRules.faceoff_spot(foul_spot), carrier.team_side)
 	BugReporter.log_event("player", "tackle", {
 		"actor": actor.get_debug_id(),
 		"hit": outcome != "miss",
@@ -1783,6 +1807,8 @@ func _classic_step_dead_ball(delta: float) -> void:
 			_duel_t = 0.0
 			_duel_pressed = [false, false]
 			_duel_cpu_at = [-1.0, -1.0]
+			_duel_reg = [0.0, 0.0]
+			_duel_cpu_hold = [0.0, 0.0]
 			_hud.hide_banner()
 			AudioManager.play_sfx("whist", -2.0)
 			BugReporter.log_event("match", "faceoff_whistle", {"period": _period})
@@ -1858,27 +1884,54 @@ func _classic_step_faceoff_duel(delta: float) -> void:
 	# 0x40B7C0: the period clock runs during a centre faceoff once the referee has whistled.
 	if not _sudden_death:
 		_clock = maxf(0.0, _clock - delta)
+	# CPU (0x40F488..0x40F689): wait (1.3 - stat3)(0.5 + 0.8U) s, press pass for 0.2 s, draw a
+	# new wait the tick after, and so on.
 	for side in range(2):
 		if _classic_side_is_human(side):
 			continue
-		var centre: FieldPlayer = _dead_walker[side] if _dead_walker[side] != null else (_home_players if side == 0 else _away_players)[2]
+		if _duel_cpu_hold[side] > 0.0:
+			_duel_cpu_hold[side] = maxf(0.0, _duel_cpu_hold[side] - delta)
 		if _duel_cpu_at[side] < 0.0:
-			_duel_cpu_at[side] = _duel_t + ClassicRules.cpu_faceoff_reaction(centre.classic_stats)
-		if _duel_t >= _duel_cpu_at[side]:
+			_duel_cpu_at[side] = _duel_t + ClassicRules.cpu_faceoff_reaction(_duel_centre(side).classic_stats)
+		elif _duel_t >= _duel_cpu_at[side] and _duel_cpu_hold[side] <= 0.0:
 			_duel_pressed[side] = true
-	if _duel_pressed[0] and _duel_pressed[1]:
-		# Same tick: neither wins (0x41044A); both have to press again.
-		_duel_pressed = [false, false]
-		_duel_cpu_at = [-1.0, -1.0]
-		return
+			_duel_cpu_hold[side] = ClassicRules.CPU_FACEOFF_PRESS_HOLD
+			_duel_cpu_at[side] = -1.0
+	# 0x4103B8: a press only registers on a free register.
+	var fresh: Array[bool] = [false, false]
 	for side in range(2):
-		if _duel_pressed[side]:
+		if _duel_pressed[side] and _duel_reg[side] == 0.0:
+			fresh[side] = true
+			_duel_reg[side] = ClassicRules.TICK * 0.4  # 0.01
+		_duel_pressed[side] = false
+	# 0x41042F: a team wins on its fresh press if the other's is not fresh in the same tick and
+	# its centre (player 5, field 0x451EC8) is within 1 m of the ball.
+	for side in range(2):
+		var c: FieldPlayer = _duel_centre(side)
+		if fresh[side] and not fresh[1 - side] \
+				and Vector2(c.position.x - _ball.position.x, c.position.z - _ball.position.z).length() < ClassicRules.CENTRE_FACEOFF_REACH:
 			_classic_win_faceoff(side)
 			return
+	# 0x40BE97 / 0x4103E3: registers count up and free after 1 s with the button up.
+	for side in range(2):
+		if _duel_reg[side] > 0.0:
+			_duel_reg[side] += delta
+			if _duel_reg[side] > 1.0 and not _duel_button_held(side):
+				_duel_reg[side] = 0.0
+
+
+func _duel_centre(side: int) -> FieldPlayer:
+	return _dead_walker[side] if _dead_walker[side] != null else (_home_players if side == 0 else _away_players)[2]
+
+
+func _duel_button_held(side: int) -> bool:
+	if _classic_side_is_human(side):
+		return Input.is_action_pressed("p1_pass" if side == 0 else "p2_pass")
+	return _duel_cpu_hold[side] > 0.0
 
 
 func _classic_win_faceoff(side: int) -> void:
-	var centre: FieldPlayer = _dead_walker[side] if _dead_walker[side] != null else (_home_players if side == 0 else _away_players)[2]
+	var centre: FieldPlayer = _duel_centre(side)
 	var own_dir: float = -1.0 if side == 0 else 1.0
 	var heading: float = (PI if side == 0 else 0.0) + ClassicRules.faceoff_win_heading_offset()
 	var spd: float = ClassicRules.faceoff_win_speed()

@@ -13,6 +13,15 @@ var base_stats: Array = [0.8, 0.8, 0.8, 0.8, 0.8, 0.8]
 var classic_stats: Array = []
 var opponent_keeper: Node3D = null
 var _classic_hold_t: float = 0.0
+## Wanted heading 0x4517D0 in the original's convention (direction (cos, sin) in x/z).
+## CLASSIC-APPROX: start value (straight up the rink) not taken from the exe.
+var _classic_heading: float = 0.0
+var _classic_press_t: float = 0.0
+var _classic_press_target: float = 0.0
+## Keeper reaction snapshots of the keeper -> ball angle (see ClassicRules.KEEPER_SNAPSHOT_PERIOD),
+## taken for everyone at once by the match controller.
+var _snap_latest: float = 0.0
+var _snap_prev: float = 0.0
 var vel: Vector3 = Vector3.ZERO
 
 var is_human_controlled: bool = false
@@ -147,6 +156,11 @@ func reset_crease() -> void:
 	_has_ball = false
 	ai_state = "TRACK"
 	ai_target_x = 0.0
+	_classic_heading = PI * 0.5 if team_side == 0 else -PI * 0.5
+	_classic_press_t = 0.0
+	# Snapshots start pointing up the rink (target x = 0) until the first real one.
+	_snap_latest = _classic_heading
+	_snap_prev = _classic_heading
 	_set_pose(1)
 
 
@@ -169,6 +183,7 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 		_step_classic_holding(delta, ball, teammates, opponents)
 		return
 	_classic_hold_t = 0.0
+	_classic_press_t = 0.0
 
 	if ball.owner_player == self:
 		set_ai_state("HUMAN_HOLD" if is_human_controlled else "HOLDING")
@@ -247,13 +262,19 @@ func step_keeper(delta: float, ball: FloorballBall, teammates: Array, is_cpu_eas
 func _step_classic_holding(delta: float, ball: FloorballBall, teammates: Array, opponents: Array) -> void:
 	set_ai_state("HOLDING")
 	_classic_hold_t += delta
-	vel.x = move_toward(vel.x, ClassicRules.keeper_wanted_vx(classic_stats, -position.x), ClassicRules.acceleration(classic_stats) * delta)
+	# 0x40F51C: speed stat5 * 8 * m(|x|) along the wanted heading 0x4517D0 - the lane to the
+	# last open mate, or the 0/pi left over from tracking. Velocity follows the wanted heading
+	# (0x4129F0 polar -> cartesian, stat4 acceleration per axis, 0x410620).
+	var want_vx: float = cos(_classic_heading) * float(classic_stats[5]) * ClassicRules.KEEPER_HOLD_SPEED_FACTOR \
+			* ClassicRules.keeper_speed_m(position.x)
+	vel.x = move_toward(vel.x, want_vx, ClassicRules.acceleration(classic_stats) * delta)
 	position.x = clampf(position.x + vel.x * delta, -ClassicRules.KEEPER_BOUND_X, ClassicRules.KEEPER_BOUND_X)
 	var opps: Array = []  # untyped copy: opponents may be Array[FieldPlayer]
 	opps.append_array(opponents)
 	if opponent_keeper != null:
 		opps.append(opponent_keeper)
 	var threat: Array = ClassicRules.build_threat_table(position, opps)
+	# 0x40F0B1: the closest mate whose sector threat is below 0.06.
 	var best: FieldPlayer = null
 	var best_d: float = 1000.0
 	for m in teammates:
@@ -262,20 +283,34 @@ func _step_classic_holding(delta: float, ball: FloorballBall, teammates: Array, 
 			best_d = d
 			best = m
 	if best != null:
-		_classic_outlet(ball, best, ClassicRules.cpu_keeper_pass_hold(best_d))
-		return
+		_classic_heading = atan2(best.position.z - position.z, best.position.x - position.x)  # 0x40F128
+		if _classic_press_t <= 0.0:
+			# 0x40F134: start pressing pass towards hold 0.3 + 0.7 d / rink width.
+			_classic_press_t = ClassicRules.TICK * 0.4  # 0.01
+			_classic_press_target = ClassicRules.cpu_keeper_pass_hold(best_d)
 	if _classic_hold_t >= ClassicRules.KEEPER_MAX_HOLD_T:
-		# Forced pass; the pass code then takes the teammate closest to the facing (up-rink).
-		var fwd := Vector2(0.0, 1.0 if team_side == 0 else -1.0)
-		var pick: FieldPlayer = null
-		var pick_a: float = 999.0
-		for m in teammates:
-			var a: float = absf(fwd.angle_to(Vector2(m.position.x - position.x, m.position.z - position.z)))
-			if a < pick_a:
-				pick_a = a
-				pick = m
-		if pick != null:
-			_classic_outlet(ball, pick, ClassicRules.KEEPER_FORCED_PASS_HOLD)
+		# 0x41125C: forced pass with hold 0.5, fired at once.
+		_classic_release(ball, teammates, threat, ClassicRules.KEEPER_FORCED_PASS_HOLD)
+		return
+	if _classic_press_t > 0.0:
+		_classic_press_t = minf(ClassicRules.MAX_HOLD, _classic_press_t + delta)
+		if _classic_press_t >= _classic_press_target:  # 0x40F57F
+			_classic_release(ball, teammates, threat, _classic_press_t)
+
+
+## Pass button release (0x40EB15): the receiver is the safe lane closest to the wanted
+## heading; a keeper with no candidate passes to field player 1.
+func _classic_release(ball: FloorballBall, teammates: Array, threat: Array, hold: float) -> void:
+	var mate: Node3D = ClassicRules.pass_receiver(position, _classic_heading, teammates, threat, self)
+	if mate == null and not teammates.is_empty():
+		mate = teammates[0]
+	if mate != null:
+		_classic_outlet(ball, mate as FieldPlayer, hold)
+
+
+func take_snapshot(ball_pos: Vector3) -> void:
+	_snap_prev = _snap_latest
+	_snap_latest = atan2(ball_pos.z - position.z, ball_pos.x - position.x)
 
 
 ## Keeper throw: tap -> random +-20 deg up the rink; held -> lane to the mate, led as for
@@ -292,6 +327,7 @@ func _classic_outlet(ball: FloorballBall, mate: FieldPlayer, hold: float) -> voi
 	rotation.y = 0.0 if team_side == 0 else PI
 	_hold_timer = 0.0
 	_classic_hold_t = 0.0
+	_classic_press_t = 0.0
 	set_ai_state("TRACK")
 	BugReporter.log_event("keeper", "outlet_pass", {"keeper": get_debug_id(), "target": mate.get_debug_id(), "hold": _r2(hold)})
 	outlet_thrown.emit(self, mate)
@@ -299,12 +335,16 @@ func _classic_outlet(ball: FloorballBall, mate: FieldPlayer, hold: float) -> voi
 
 ## Classic (1997) keeper: positioning 0x40F1B6 / 0x410729, save roll 0x41154C.
 func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy: bool) -> void:
-	var goal_z: float = -ClassicRules.GOAL_LINE_Z if team_side == 0 else ClassicRules.GOAL_LINE_Z
-	var target_x: float = ClassicRules.keeper_target_x(ball.position, goal_z, ClassicRules.POST_X)
+	# Target from the delayed snapshot of the angle keeper -> ball (0x451840 via 0x44C6F8).
+	var angle: float = _snap_latest if ClassicRules.keeper_uses_latest_snapshot(classic_stats) else _snap_prev
+	var target_x: float = ClassicRules.keeper_target_from_angle(angle)
 	ai_target_x = target_x
 	# Lateral shuffle with the original wanted speed and stat4 acceleration; z stays on the
 	# line at ClassicRules.KEEPER_Z (0x410C00 skips z for the keeper).
-	var want_vx: float = ClassicRules.keeper_wanted_vx(classic_stats, target_x - position.x)
+	var dx: float = target_x - position.x
+	if ClassicRules.keeper_speed_m(dx) != 0.0:
+		_classic_heading = 0.0 if dx > 0.0 else PI  # 0x40F25C
+	var want_vx: float = ClassicRules.keeper_wanted_vx(classic_stats, dx)
 	vel.x = move_toward(vel.x, want_vx, ClassicRules.acceleration(classic_stats) * delta)
 	vel.z = 0.0
 	position.x += vel.x * delta

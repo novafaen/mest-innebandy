@@ -215,6 +215,14 @@ func _run_classic_checks() -> void:
 	_assert(is_equal_approx(ClassicRules.keeper_wanted_vx(st8, 1.0), 1.44)
 		and is_equal_approx(ClassicRules.keeper_wanted_vx(st8, -0.07), -1.12)
 		and ClassicRules.keeper_wanted_vx(st8, 0.03) == 0.0, "[classic] keeper shuffle speed bands")
+	# Keeper reaction (0x40F002): stat3 > ~0.78 reads the latest snapshot, lower the one
+	# before; target = 0.74 * cos(angle keeper -> ball) (0x40F1D4).
+	_assert(ClassicRules.keeper_uses_latest_snapshot([0, 0, 0, 0.9, 0, 0])
+		and not ClassicRules.keeper_uses_latest_snapshot([0, 0, 0, 0.7, 0, 0])
+		and is_equal_approx(ClassicRules.keeper_target_from_angle(0.0), 0.74)
+		and absf(ClassicRules.keeper_target_from_angle(PI * 0.5)) < 0.001
+		and is_equal_approx(ClassicRules.KEEPER_SNAPSHOT_PERIOD, 0.1),
+		"[classic] keeper reaction snapshot and target")
 	var av_out: Array = []
 	var av_f: float = ClassicRules.apply_avoidance(Vector3.ZERO, Vector3(0.0, 0.0, 5.0), [Vector3(0.0, 0.0, 0.5)], av_out)
 	_assert(is_equal_approx(av_f, 0.5) and absf(av_out[0].length() - 5.0) < 0.001 and av_out[0].z < 0.0,
@@ -467,6 +475,21 @@ func _run_classic_checks() -> void:
 	_assert(conn_hold >= 198 and conn_free == 0 and ClassicRules.stick_speed_fraction(0.15) == 0.0
 		and ClassicRules.stick_speed_fraction(0.5) == 0.5 and ClassicRules.stick_speed_fraction(0.75) == 1.0,
 		"[classic] tackle vs holding carrier (%d/200 vs %d/200) and stick dead zone" % [conn_hold, conn_free])
+
+	# Tackle win (0x40E60F..0x40E68E): a CPU team never wins a human's ball outright, a human
+	# vs human wins with rand*1.5 < stat2, anyone vs a CPU carrier with rand < stat2.
+	var w_cpu_vs_hum: int = 0
+	var w_hum_vs_hum: int = 0
+	var w_vs_cpu: int = 0
+	for _i in range(600):
+		if ClassicRules.tackle_steals(t_stats, true, false):
+			w_cpu_vs_hum += 1
+		if ClassicRules.tackle_steals(t_stats, false, false):
+			w_hum_vs_hum += 1
+		if ClassicRules.tackle_steals(t_stats, false, true):
+			w_vs_cpu += 1
+	_assert(w_cpu_vs_hum == 0 and w_hum_vs_hum > 180 and w_hum_vs_hum < 300 and w_vs_cpu > 300,
+		"[classic] tackle win rule (cpu vs human %d, human vs human %d, vs cpu %d of 600)" % [w_cpu_vs_hum, w_hum_vs_hum, w_vs_cpu])
 
 	# Pass receiver (0x40EB15): least heading deviation among safe lanes; a blocked lane is
 	# skipped; held pass leads a running receiver (0x40ED1E).
