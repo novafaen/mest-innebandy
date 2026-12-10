@@ -90,6 +90,35 @@ static func vertical_calls_per_second() -> float:
 	return REFERENCE_FPS * (floorf(ticks_per_frame) + 1.0)
 
 
+## Carried ball (0x411CD8..0x411DAC), relative to the movement heading H (the model heading
+## 0x45F250 is H - 90 deg, 0x410D49): a field player holds it 0.75 m out at H + 55 deg on the
+## floor; a keeper 0.4 m out at H - 30 deg at orig height 0.35.
+const CARRY_DIST: float = 0.75
+const CARRY_ANGLE: float = deg_to_rad(55.0)
+const KEEPER_CARRY_DIST: float = 0.4
+const KEEPER_CARRY_ANGLE: float = deg_to_rad(-30.0)
+const KEEPER_CARRY_Y: float = 0.35 - BALL_Y_OFFSET
+
+
+## Offset from the carrier for a heading direction (x, z) and a rotation towards +z.
+static func carry_offset(fwd: Vector3, dist: float, angle: float) -> Vector3:
+	var a: float = atan2(fwd.z, fwd.x) + angle
+	return Vector3(cos(a) * dist, 0.0, sin(a) * dist)
+
+
+## Swerve of a fast high ball (0x4126E5..0x412729): when speed > 9.8 and orig y > 0.15 the
+## heading turns by speed * 53261 angle units per tick (2^32 units = 2 pi), towards +z of +x.
+const SWERVE_MIN_SPEED: float = 9.8
+const SWERVE_MIN_Y: float = 0.15 - BALL_Y_OFFSET
+const SWERVE_RAD_PER_SPEED_TICK: float = 53261.0032 * TAU / 4294967296.0
+
+
+static func swerve_angle(speed: float, our_y: float, dt: float) -> float:
+	if speed <= SWERVE_MIN_SPEED or our_y <= SWERVE_MIN_Y:
+		return 0.0
+	return speed * SWERVE_RAD_PER_SPEED_TICK * dt / TICK
+
+
 ## Floor bounce, 0x412769..0x4127ED: vy *= -0.7, then |vy| < 0.6 -> 0.
 static func floor_bounce_vy(vy: float) -> float:
 	var nv: float = -vy * 0.7
@@ -333,6 +362,14 @@ static func pass_vy(stats: Array, speed: float, is_keeper: bool) -> float:
 	return minf(MAX_BALL_VY, (1.0 - float(stats[1])) * speed * 0.16)
 
 
+## Button hold timers count up 0.025*arg per tick and stop at 1.0 s (0x40B511..0x40B593).
+const MAX_HOLD: float = 1.0
+## One-timer (human only): press shoot while holding pass (0x40E0F7) arms the team; the next
+## pass starts a timer (0x40ECA5) that runs out after 1 s (0x40B5FE); a teammate receiving
+## while it runs shoots at once with hold 0.7 (0x411B5D..0x411BAF).
+const ONE_TIMER_WINDOW: float = 1.0
+const ONE_TIMER_HOLD: float = 0.7
+
 ## Hold time above which the pass leads the receiver (0x40ECD1).
 const PASS_LEAD_HOLD: float = 0.15
 
@@ -411,13 +448,14 @@ static func keeper_saves(keeper_stats: Array, our_ball_y: float, ball_speed: flo
 
 
 ## Field player reception roll, 0x411606..0x4116E9.
-## K = 4 own-team pass, 1.5 opponent pass, 4 after a shot, 3 after a poke.
+## K = 1.5 own-team pass, 4 opponent pass (0x411606..0x411655: 4 when the last team is
+## 1 - receiver's team), 4 after a shot, 3 after a poke.
 ## X = K * (0.3 + U) * (0.1 + 1.6*(y - 0.05)); in flight and not own team / poke,
 ## divided by min(0.3 + 2t, 1). Receive if X < 1.
 static func field_player_receives(our_ball_y: float, last_action: int, same_team_as_toucher: bool, flight_t: float) -> bool:
 	var k: float
 	if last_action == ACTION_PASS:
-		k = 4.0 if same_team_as_toucher else 1.5
+		k = 1.5 if same_team_as_toucher else 4.0
 	elif last_action == ACTION_SHOT:
 		k = 4.0
 	else:
@@ -431,6 +469,12 @@ static func field_player_receives(our_ball_y: float, last_action: int, same_team
 ## After a successful reception roll the ball may deflect instead: U * t < 0.05
 ## (0x4118CA), unless it was a pass to the receiver's own team. Deflection: speed * 0.45,
 ## heading reversed +- 40 deg, vy = 0.7 * speed (0x411909..0x4119BF).
+## 0x4116FA: even after a successful roll, nobody (keeper included) takes his own team's
+## shot within 0.25 s of the release.
+static func own_shot_too_fresh(flight_t: float, last_action: int, same_team_as_toucher: bool) -> bool:
+	return flight_t < 0.25 and last_action == ACTION_SHOT and same_team_as_toucher
+
+
 static func reception_deflects(flight_t: float, own_team_pass: bool) -> bool:
 	if flight_t <= 0.0 or own_team_pass:
 		return false

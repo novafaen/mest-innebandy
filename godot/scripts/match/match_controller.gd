@@ -70,9 +70,13 @@ const FORM_HOME: Array[Vector3] = [
 # - 0x40FA08: shooting zone ~26% of rink length past center (~10.22m from center)
 # - 0x40FB61: tackle check range ~1.5m
 ## Classic: seconds of button hold that fill the charge bar (charge * this = hold seconds).
-## CLASSIC-APPROX: the original has no bar; hold time is unbounded but every formula caps
-## out at ~1.1 s, so 1.2 s maps the whole useful range.
-const CLASSIC_FULL_HOLD: float = 1.2
+## The original's hold timers stop at 1.0 s (0x40B511), so a full bar is 1.0 s of hold.
+## CLASSIC-APPROX: the bar itself is ours; the original shows the hold as the selected
+## player's backswing frame (0x415CC7: frame = base - int(hold * 1.99)).
+const CLASSIC_FULL_HOLD: float = ClassicRules.MAX_HOLD
+## One-timer state per team (see ClassicRules.ONE_TIMER_*): armed flag 0x45F820, timer 0x45E2C0.
+var _one_timer_armed: Array = [false, false]
+var _one_timer_t: Array = [0.0, 0.0]
 ## Classic human tackle hold when the tackle comes from somewhere without a held button.
 const CLASSIC_HUMAN_TACKLE_HOLD: float = 0.5
 ## Classic: human pass / tackle fire on button release with the held time (0x40D9A0..0x40DA02),
@@ -543,11 +547,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		if tap1 != Vector2.ZERO:
 			_p1_ctrl.register_direction_tap(tap1)
 
+		var used1: bool = false
 		if GameState.is_classic_mode():
-			_classic_human_buttons(event, "p1", 0, _p1_ctrl)
+			used1 = _classic_human_buttons(event, "p1", 0, _p1_ctrl)
 		elif event.is_action_pressed("p1_pass"):
 			_handle_pass_or_switch(0, _p1_ctrl, _get_move_vec("p1"))
-		if event.is_action_pressed("p1_shoot"):
+		if event.is_action_pressed("p1_shoot") and not used1:
 			if _ball.owner_player == _p1_ctrl:
 				_p1_charging = true
 				_p1_charge = 0.0
@@ -580,11 +585,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			if tap2 != Vector2.ZERO:
 				_p2_ctrl.register_direction_tap(tap2)
 
+			var used2: bool = false
 			if GameState.is_classic_mode():
-				_classic_human_buttons(event, "p2", 1, _p2_ctrl)
+				used2 = _classic_human_buttons(event, "p2", 1, _p2_ctrl)
 			elif event.is_action_pressed("p2_pass"):
 				_handle_pass_or_switch(1, _p2_ctrl, _get_move_vec("p2"))
-			if event.is_action_pressed("p2_shoot"):
+			if event.is_action_pressed("p2_shoot") and not used2:
 				if _ball.owner_player == _p2_ctrl:
 					_p2_charging = true
 					_p2_charge = 0.0
@@ -599,20 +605,31 @@ func _unhandled_input(event: InputEvent) -> void:
 
 ## Classic human pass (pass button) and tackle (shoot button without the ball): the action
 ## fires on release with the time the button was held, as in the original.
-func _classic_human_buttons(event: InputEvent, slot: String, side: int, ctrl: FieldPlayer) -> void:
+## Returns true when the event was used up (shoot pressed while pass is held arms the
+## one-timer and cancels the shot, 0x40E0F7).
+func _classic_human_buttons(event: InputEvent, slot: String, side: int, ctrl: FieldPlayer) -> bool:
 	var now: int = Time.get_ticks_msec()
+	if event.is_action_pressed(slot + "_shoot") and _classic_btn_down.has(slot + "_pass"):
+		_one_timer_armed[side] = true
+		BugReporter.log_event("input", "one_timer_armed", {"slot": slot})
+		return true
 	if event.is_action_pressed(slot + "_pass"):
 		_classic_btn_down[slot + "_pass"] = now
 	elif event.is_action_released(slot + "_pass") and _classic_btn_down.has(slot + "_pass"):
-		var hold: float = (now - int(_classic_btn_down[slot + "_pass"])) / 1000.0
+		var hold: float = minf(ClassicRules.MAX_HOLD, (now - int(_classic_btn_down[slot + "_pass"])) / 1000.0)
 		_classic_btn_down.erase(slot + "_pass")
+		var had_ball: bool = _ball.owner_player == ctrl
 		_handle_pass_or_switch(side, ctrl, _get_move_vec(slot), hold)
+		if had_ball and _ball.owner_player != ctrl and _one_timer_armed[side]:
+			_one_timer_armed[side] = false
+			_one_timer_t[side] = 0.01
 	if event.is_action_pressed(slot + "_shoot") and _ball.owner_player != ctrl:
 		_classic_btn_down[slot + "_tackle"] = now
 	elif event.is_action_released(slot + "_shoot") and _classic_btn_down.has(slot + "_tackle"):
-		var t_hold: float = (now - int(_classic_btn_down[slot + "_tackle"])) / 1000.0
+		var t_hold: float = minf(ClassicRules.MAX_HOLD, (now - int(_classic_btn_down[slot + "_tackle"])) / 1000.0)
 		_classic_btn_down.erase(slot + "_tackle")
 		_handle_tackle(ctrl, t_hold)
+	return false
 
 
 func _toggle_pause(pause: bool) -> void:
@@ -804,6 +821,11 @@ func _step_playing_tick(delta: float) -> void:
 			else:
 				_p2_charge = minf(1.0, _p2_charge + delta / _charge_full_time())
 
+	for s in range(2):
+		if _one_timer_t[s] > 0.0:
+			_one_timer_t[s] += delta
+			if _one_timer_t[s] > ClassicRules.ONE_TIMER_WINDOW:
+				_one_timer_t[s] = 0.0
 	if _dead_ball:
 		_classic_step_dead_ball(delta)
 		if _phase != MatchPhase.PLAYING:
@@ -1578,19 +1600,21 @@ func _classic_cpu_carrier_decide(fp: FieldPlayer, side: int, goal_pos: Vector3, 
 		_classic_start_cpu_button(fp, 0, ClassicRules.cpu_shot_hold(d_goal))
 
 
-## Shot, 0x40E1DE..0x40E4D7: aimed at the goal centre with a stat0-dependent error; the
-## player's stick direction does not steer it.
+## Shot, 0x40E1DE..0x40E4D7: aimed from the ball at the goal centre (angle 0x4636A0 - 4*team,
+## computed at 0x412882 as atan2(goal_z - ball_z, -ball_x)) with a stat0-dependent error.
+## The stick direction does not steer it and the shooter's heading is left alone.
 func _classic_release_shot(shooter: FieldPlayer, hold: float) -> void:
 	var attack_z: float = 1.0 if shooter.team_side == 0 else -1.0
-	var to_goal := Vector3(-shooter.position.x, 0.0, attack_z * FloorballBall.GOAL_Z - shooter.position.z)
+	var to_goal := Vector3(-_ball.position.x, 0.0, attack_z * ClassicRules.GOAL_LINE_Z - _ball.position.z)
 	var spd: float = ClassicRules.shot_speed(shooter.classic_stats, hold)
-	var heading: float = atan2(to_goal.x, to_goal.z) + ClassicRules.shot_aim_offset(shooter.classic_stats, spd) * attack_z
+	# The original's angle runs from +x towards +z; atan2(x, z) runs the other way, so the
+	# offset (including its -speed bias) is subtracted for both teams.
+	var heading: float = atan2(to_goal.x, to_goal.z) - ClassicRules.shot_aim_offset(shooter.classic_stats, spd)
 	var flat_dir := Vector3(sin(heading), 0.0, cos(heading))
 	var vy: float = ClassicRules.shot_vy(spd)
 	var charge: float = clampf(hold / CLASSIC_FULL_HOLD, 0.0, 1.0)
 	var kind: String = "shothigh" if charge > 0.65 else ("shotmed" if charge > 0.30 else "shotlow")
 	_stats["shots"][shooter.team_side] += 1
-	shooter.facing_dir = flat_dir
 	shooter.trigger_shot_anim(kind)
 	_ball.release_with_velocity(flat_dir * spd + Vector3(0.0, vy, 0.0), shooter, true)
 	BugReporter.log_event("player", "shot", {
@@ -1900,6 +1924,8 @@ func _classic_check_reception() -> void:
 		var same_team: bool = _ball.last_touch_team == fp.team_side
 		if not ClassicRules.field_player_receives(_ball.position.y, _ball.last_action, same_team, _ball.flight_time):
 			continue
+		if ClassicRules.own_shot_too_fresh(_ball.flight_time, _ball.last_action, same_team):
+			continue
 		var own_pass: bool = same_team and _ball.last_action == ClassicRules.ACTION_PASS
 		if ClassicRules.reception_deflects(_ball.flight_time, own_pass):
 			var spd: float = Vector2(_ball.vel.x, _ball.vel.z).length() * 0.45
@@ -1925,6 +1951,11 @@ func _classic_check_reception() -> void:
 			_set_p1_controlled(fp)
 		elif fp.team_side == 1 and GameState.game_mode == GameState.GameMode.FRIENDLY_2P:
 			_set_p2_controlled(fp)
+		if not _dead_ball and _one_timer_t[fp.team_side] > 0.0:
+			# 0x411B5D: one-timer - the receiver shoots at once with hold 0.7.
+			_one_timer_t[fp.team_side] = 0.0
+			BugReporter.log_event("player", "one_timer", {"player": fp.get_debug_id()})
+			_release_shot(fp, 0.0, Vector3.ZERO, ClassicRules.ONE_TIMER_HOLD)
 		return
 
 

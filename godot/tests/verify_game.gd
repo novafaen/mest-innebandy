@@ -301,6 +301,53 @@ func _run_classic_checks() -> void:
 	_assert(not cage_inside and ball.vel.z > 0.0 and ball.vel.z < 1.5 and ball.position.z > ClassicRules.GOAL_BACK_Z,
 		"[classic] shot at the back of the net bounces off (vz %.2f, z %.2f)" % [ball.vel.z, ball.position.z])
 
+	# Reception K (0x411606): an own-team pass is easy to take (K 1.5), an opponent pass hard
+	# (K 4); nobody takes his own team's shot within 0.25 s (0x4116FA).
+	var own_ok: int = 0
+	var opp_ok: int = 0
+	for _i in range(400):
+		if ClassicRules.field_player_receives(0.45, ClassicRules.ACTION_PASS, true, 1.0):
+			own_ok += 1
+		if ClassicRules.field_player_receives(0.45, ClassicRules.ACTION_PASS, false, 1.0):
+			opp_ok += 1
+	_assert(own_ok > 120 and opp_ok < 20 and ClassicRules.own_shot_too_fresh(0.1, ClassicRules.ACTION_SHOT, true)
+		and not ClassicRules.own_shot_too_fresh(0.3, ClassicRules.ACTION_SHOT, true),
+		"[classic] own pass easier to take than opponent pass (%d vs %d of 400)" % [own_ok, opp_ok])
+
+	# Swerve (0x4126E5): a fast high ball turns towards +z of +x; a slow or low one does not.
+	ball.goal_locked = false
+	ball.position = Vector3(0.0, 0.5, 0.0)
+	ball.release_with_velocity(Vector3(20.0, 0.0, 0.0), null, false)
+	ball.step_physics(0.1)
+	var swerved: float = ball.vel.z
+	ball.position = Vector3(0.0, 0.0, 0.0)
+	ball.release_with_velocity(Vector3(20.0, 0.0, 0.0), null, false)
+	ball.step_physics(0.1)
+	_assert(swerved > 0.0 and absf(ball.vel.z) < 0.0001,
+		"[classic] fast high ball swerves (vz %.3f), rolling ball does not" % swerved)
+
+	# Carried ball (0x411CD8): 0.75 m out at heading + 55 deg; walking it over the goal line
+	# scores (the goal test also runs for a carried ball, 0x411E38).
+	var carrier: FieldPlayer = match_node._home_players[1]
+	carrier.facing_dir = Vector3(0.0, 0.0, 1.0)
+	carrier.position = Vector3(0.0, 0.0, 0.0)
+	ball.owner_player = carrier
+	ball.step_physics(1.0 / 60.0)
+	var off: Vector3 = ball.position - carrier.position
+	var want: Vector3 = Vector3(cos(deg_to_rad(145.0)), 0.0, sin(deg_to_rad(145.0))) * 0.75
+	_assert(off.distance_to(want) < 0.01, "[classic] carried ball 0.75 m at heading + 55 deg (%s)" % off)
+	var carried_goals: Array = []
+	var on_carried_goal := func(team: int, _top: bool) -> void: carried_goals.append(team)
+	ball.goal_scored.connect(on_carried_goal)
+	carrier.position = Vector3(0.6, 0.0, 15.7)
+	ball.step_physics(1.0 / 60.0)
+	carrier.position = Vector3(0.6, 0.0, 16.2)
+	ball.step_physics(1.0 / 60.0)
+	ball.goal_scored.disconnect(on_carried_goal)
+	_assert(carried_goals == [0] and ball.owner_player == null,
+		"[classic] ball carried over the goal line scores (%s)" % [carried_goals])
+	ball.goal_locked = false
+
 	# Reception flag 0x451908: a player in reach rolls every other simulation call.
 	var roller := Node.new()
 	ball.mark_reception_rolled(roller)
@@ -475,6 +522,48 @@ func _run_classic_checks() -> void:
 	_assert(b1.owner_player == null and p_spd > lo - 0.5 and p_spd < hi + 0.5 and m1._p1_ctrl == passer,
 		"[classic] human pass on release uses hold time (%.2f m/s, %.2f..%.2f)" % [p_spd, lo, hi])
 	m1.queue_free()
+	await get_tree().process_frame
+
+	# One-timer (0x40E0F7 / 0x40ECA5 / 0x411B5D): hold pass, tap shoot, release pass -> the
+	# team timer runs; a teammate receiving within 1 s shoots at once.
+	var m3: Node3D = match_scene.instantiate()
+	get_tree().root.add_child(m3)
+	await get_tree().process_frame
+	m3._phase = m3.MatchPhase.PLAYING
+	m3._dead_ball = false
+	var ot_passer: FieldPlayer = m3._p1_ctrl
+	var ot_ball: FloorballBall = m3._ball
+	ot_ball.owner_player = ot_passer
+	ot_ball.last_touch_team = 0
+	for spec in [["p1_pass", true], ["p1_shoot", true], ["p1_shoot", false], ["p1_pass", false]]:
+		var e := InputEventAction.new()
+		e.action = spec[0]
+		e.pressed = spec[1]
+		m3._unhandled_input(e)
+	# Checked before any logic step runs: otherwise the pass's own receiver may already have
+	# taken it and fired the one-timer, which clears the timer.
+	var timer_started: bool = m3._one_timer_t[0] > 0.0 and ot_ball.owner_player == null
+	# Hand the loose ball to a teammate through the normal reception path.
+	var ot_mate: FieldPlayer = m3._home_players[0] if m3._home_players[0] != ot_passer else m3._home_players[1]
+	ot_mate.position = Vector3(0.0, 0.0, 5.0)
+	ot_mate.facing_dir = Vector3(0.0, 0.0, 1.0)
+	ot_ball.position = ot_mate.get_stick_ball_pos()
+	ot_ball.vel = Vector3.ZERO
+	ot_ball.flight_time = 0.5
+	ot_ball.last_touch_player = ot_passer
+	ot_ball.last_action = ClassicRules.ACTION_PASS
+	var shot_fired: bool = false
+	for _i in range(60):
+		ot_ball.reception_rolled.clear()
+		m3._check_loose_ball_pickup()
+		if ot_ball.last_touch_player == ot_mate and ot_ball.owner_player == null and ot_ball.is_shot_in_flight:
+			shot_fired = true
+			break
+		if ot_ball.owner_player != null:
+			break
+	_assert(timer_started and shot_fired,
+		"[classic] one-timer: armed pass starts the timer (%s), receiver shoots at once (%s)" % [timer_started, shot_fired])
+	m3.queue_free()
 	await get_tree().process_frame
 
 	# Human centre faceoff: while the restart is not ready the CPU walks the human's selected

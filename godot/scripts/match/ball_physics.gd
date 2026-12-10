@@ -99,11 +99,16 @@ func step_physics(delta: float) -> void:
 		pickup_cooldown = maxf(0.0, pickup_cooldown - delta)
 
 	if owner_player != null and is_instance_valid(owner_player):
+		var carried_prev: Vector3 = position
 		var stick_pos: Vector3 = owner_player.get_stick_ball_pos()
 		position = stick_pos
 		vel = owner_player.vel
 		is_shot_in_flight = false
 		flight_time = 0.0
+		# 0x411E38 -> 0x41211C: the goal test runs for a carried ball too, so a player can
+		# walk the ball over the goal line.
+		if GameState.is_classic_mode() and not goal_locked:
+			_check_goal_collisions(carried_prev)
 		_sync_shadow()
 		return
 
@@ -116,9 +121,15 @@ func step_physics(delta: float) -> void:
 		# horizontal speed damped always (0x412693), vertical g=10 + 0.5%/tick drag, clamp +-5.
 		var h_spd: float = Vector2(vel.x, vel.z).length()
 		if h_spd > 0.0:
-			var ratio: float = ClassicRules.damp_horizontal_speed(h_spd, delta) / h_spd
+			var new_spd: float = ClassicRules.damp_horizontal_speed(h_spd, delta)
+			var ratio: float = new_spd / h_spd
 			vel.x *= ratio
 			vel.z *= ratio
+			var sw: float = ClassicRules.swerve_angle(new_spd, position.y, delta)
+			if sw != 0.0:
+				var c: float = cos(sw)
+				var s: float = sin(sw)
+				vel = Vector3(vel.x * c - vel.z * s, vel.y, vel.x * s + vel.z * c)
 		if position.y > 0.0 or vel.y != 0.0:
 			vel.y = ClassicRules.step_vertical_velocity(vel.y, delta)
 	else:
@@ -365,6 +376,7 @@ func _check_goal_collisions(prev_pos: Vector3) -> void:
 				var top_corner: bool = position.y > 0.65 or absf(position.x) > 0.45
 				goal_locked = true
 				vel *= 0.25
+				owner_player = null
 				BugReporter.log_event("ball", "goal_line_crossed", {
 					"scoring_team": scoring_team,
 					"top_corner": top_corner,

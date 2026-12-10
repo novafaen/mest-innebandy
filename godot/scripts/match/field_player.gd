@@ -164,6 +164,8 @@ func set_controlled(controlled: bool, p_human_slot: int = 1) -> void:
 
 
 func get_stick_ball_pos() -> Vector3:
+	if GameState.is_classic_mode():
+		return position + ClassicRules.carry_offset(facing_dir, ClassicRules.CARRY_DIST, ClassicRules.CARRY_ANGLE)
 	# Ball rests slightly ahead and to the stick side of player
 	var fwd: Vector3 = facing_dir.normalized()
 	var right: Vector3 = Vector3(-fwd.z, 0.0, fwd.x)

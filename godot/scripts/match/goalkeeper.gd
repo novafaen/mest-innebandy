@@ -130,6 +130,9 @@ func get_debug_dict(ball: FloorballBall) -> Dictionary:
 
 func get_stick_ball_pos() -> Vector3:
 	var fwd: Vector3 = Vector3(sin(rotation.y), 0.0, cos(rotation.y))
+	if GameState.is_classic_mode():
+		return position + ClassicRules.carry_offset(fwd, ClassicRules.KEEPER_CARRY_DIST, ClassicRules.KEEPER_CARRY_ANGLE) \
+			+ Vector3(0.0, ClassicRules.KEEPER_CARRY_Y, 0.0)
 	return position + fwd * 0.45 + Vector3(0.0, 0.04, 0.0)
 
 
@@ -326,6 +329,8 @@ func _step_classic_track_and_save(delta: float, ball: FloorballBall, is_cpu_easy
 	ball.mark_reception_rolled(self)
 	var spd: float = Vector2(ball.vel.x, ball.vel.z).length()
 	if not ClassicRules.keeper_saves(classic_stats, ball.position.y, spd, ball.flight_time):
+		return
+	if ClassicRules.own_shot_too_fresh(ball.flight_time, ball.last_action, ball.last_touch_team == team_side):
 		return
 	_set_pose(2)
 	_save_pose_timer = 0.55
